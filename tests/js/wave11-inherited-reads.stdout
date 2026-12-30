@@ -1,0 +1,54 @@
+absent: function=undefined, arrow=undefined, class=undefined, array=undefined, string=undefined, number=undefined, float=undefined, boolean=undefined, symbol=undefined, bigint=undefined, bytes=undefined, subclass=undefined, view=undefined, null-proto=undefined, dictionary=undefined, object=undefined, date=undefined, map=undefined, boxed=undefined, bound=undefined, proxy=proxy mark, function proxy=function proxy mark
+on Object.prototype: function=object, arrow=object, class=object, array=object, string=object, number=object, float=object, boolean=object, symbol=object, bigint=object, bytes=object, subclass=object, view=object, null-proto=undefined, dictionary=object, object=object, date=object, map=object, boxed=object, bound=object, proxy=proxy mark, function proxy=function proxy mark
+on Function.prototype: function=function, arrow=function, class=function, array=object, string=object, number=object, float=object, boolean=object, symbol=object, bigint=object, bytes=object, subclass=object, view=object, null-proto=undefined, dictionary=object, object=object, date=object, map=object, boxed=object, bound=function, proxy=proxy mark, function proxy=function proxy mark
+on Array, String and Number.prototype: function=function, arrow=function, class=function, array=array, string=string, number=number, float=number, boolean=object, symbol=object, bigint=object, bytes=object, subclass=object, view=object, null-proto=undefined, dictionary=object, object=object, date=object, map=object, boxed=string, bound=function, proxy=proxy mark, function proxy=function proxy mark
+on Uint8Array.prototype: function=function, arrow=function, class=function, array=array, string=string, number=number, float=number, boolean=object, symbol=object, bigint=object, bytes=bytes, subclass=bytes, view=object, null-proto=undefined, dictionary=object, object=object, date=object, map=object, boxed=string, bound=function, proxy=proxy mark, function proxy=function proxy mark
+on a typed array subclass: function=function, arrow=function, class=function, array=array, string=string, number=number, float=number, boolean=object, symbol=object, bigint=object, bytes=bytes, subclass=subclass, view=object, null-proto=undefined, dictionary=object, object=object, date=object, map=object, boxed=string, bound=function, proxy=proxy mark, function proxy=function proxy mark
+on a parent class: function=function, arrow=function, class=base, array=array, string=string, number=number, float=number, boolean=object, symbol=object, bigint=object, bytes=bytes, subclass=subclass, view=object, null-proto=undefined, dictionary=object, object=object, date=object, map=object, boxed=string, bound=function, proxy=proxy mark, function proxy=function proxy mark
+on a nearer parent class: function=function, arrow=function, class=derived, array=array, string=string, number=number, float=number, boolean=object, symbol=object, bigint=object, bytes=bytes, subclass=subclass, view=object, null-proto=undefined, dictionary=object, object=object, date=object, map=object, boxed=string, bound=function, proxy=proxy mark, function proxy=function proxy mark
+after deletes: function=function, arrow=function, class=function, array=array, string=object, number=object, float=object, boolean=object, symbol=object, bigint=object, bytes=object, subclass=object, view=object, null-proto=undefined, dictionary=object, object=object, date=object, map=object, boxed=object, bound=function, proxy=proxy mark, function proxy=function proxy mark
+getter: function=function, arrow=function, class=function, array=object, string=string, number=number, float=number, boolean=boolean, symbol=symbol, bigint=bigint, bytes=object, subclass=object, view=object, null-proto=undefined, dictionary=object, object=object, date=object, map=object, boxed=object, bound=function, proxy=proxy mark, function proxy=function proxy mark
+value again: function=value again, arrow=value again, class=value again, array=value again, string=value again, number=value again, float=value again, boolean=value again, symbol=value again, bigint=value again, bytes=value again, subclass=value again, view=value again, null-proto=undefined, dictionary=value again, object=value again, date=value again, map=value again, boxed=value again, bound=value again, proxy=proxy mark, function proxy=function proxy mark
+written: function=written, arrow=written, class=written, array=written, string=written, number=written, float=written, boolean=written, symbol=written, bigint=written, bytes=written, subclass=written, view=written, null-proto=undefined, dictionary=written, object=written, date=written, map=written, boxed=written, bound=written, proxy=proxy mark, function proxy=function proxy mark
+own: written own written
+own: written own written
+own: written own written
+own: written own written
+own: written own written
+own: written own written
+absent again: function=undefined, arrow=undefined, class=undefined, array=undefined, string=undefined, number=undefined, float=undefined, boolean=undefined, symbol=undefined, bigint=undefined, bytes=undefined, subclass=undefined, view=undefined, null-proto=undefined, dictionary=undefined, object=undefined, date=undefined, map=undefined, boxed=undefined, bound=undefined, proxy=proxy mark, function proxy=function proxy mark
+own link:  parent object  
+own link:  parent object  
+own link:  parent object  
+linked: undefined base
+linked: relinked other
+linked: undefined base
+list: undefined
+list: list push
+list: undefined undefined 2
+bytes: inserted 2
+bytes: undefined 2
+proxied: trap true
+proxied: trap true
+proxied: trap true
+length: function=0, arrow=0, class=0, array=3, string=3, number=undefined, float=undefined, boolean=undefined, symbol=undefined, bigint=undefined, bytes=4, subclass=6, view=undefined, null-proto=undefined, dictionary=undefined, object=undefined, date=undefined, map=undefined, boxed=3, bound=1, proxy=proxy length, function proxy=function proxy length
+push: function=undefined, arrow=undefined, class=undefined, array=fn push, string=undefined, number=undefined, float=undefined, boolean=undefined, symbol=undefined, bigint=undefined, bytes=undefined, subclass=undefined, view=undefined, null-proto=undefined, dictionary=undefined, object=undefined, date=undefined, map=undefined, boxed=undefined, bound=undefined, proxy=proxy push, function proxy=function proxy push
+toJSON: function=undefined, arrow=undefined, class=undefined, array=undefined, string=undefined, number=undefined, float=undefined, boolean=undefined, symbol=undefined, bigint=undefined, bytes=undefined, subclass=undefined, view=undefined, null-proto=undefined, dictionary=undefined, object=undefined, date=fn toJSON, map=undefined, boxed=undefined, bound=undefined, proxy=proxy toJSON, function proxy=function proxy toJSON
+name: function=, arrow=, class=Leaf, array=undefined, string=undefined, number=undefined, float=undefined, boolean=undefined, symbol=undefined, bigint=undefined, bytes=undefined, subclass=undefined, view=undefined, null-proto=undefined, dictionary=undefined, object=undefined, date=undefined, map=undefined, boxed=undefined, bound=bound readMark, proxy=proxy name, function proxy=function proxy name
+typed lengths: 9 8 4
+grown: 9 12 4
+shrunk: 9 6 0
+back: 9 8 4
+shadowed: shadow shadow shadow
+unshadowed: 9 8 4
+own length: own 8 4
+patched: patched 9 patched 8 patched 4 patched 3
+restored: 9 8 4 3
+lazy: 2 plain object inherited prototype
+lazy: undefined
+events: undefined undefined
+events: undefined undefined
+events: undefined undefined
+events: undefined undefined
+events: present undefined
+events: inherited undefined

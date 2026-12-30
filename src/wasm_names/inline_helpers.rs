@@ -21,15 +21,18 @@ pub(super) type Edits = BTreeMap<u32, Vec<u8>>;
 // Keep smaller callers in the native inliner's budget. Wasm bytes include
 // call-site markers here. Also cap the absolute cost for very large bundles.
 const MIN_CALLER: usize = 4 * 1024;
+const MIN_UNIT_CALLER: usize = 1536;
 const MAX_HELPER: usize = 512;
 const MAX_GROWTH: usize = 24 * 1024;
+const MAX_UNIT_CALLER_GROWTH: usize = 14 * 1024;
 const MAX_SCAN: usize = 512 * 1024;
+const MAX_UNIT_SCAN: usize = 2 * 1024 * 1024;
 const MAX_LOCALS: u32 = 256;
 
 // Keep the usual expansion short. Indexed reads and the two string
 // operations merit a larger allowance because their fast paths contain
 // several tests whose operands are already live in the caller.
-fn helper_limit(name: &str) -> Option<usize> {
+fn helper_limit(name: &str, unit: bool) -> Option<usize> {
     match name {
         "fs_local_call_enter" | "fs_local_call_leave" | "fs_local_direct_target"
         | "fs_local_cast_ref_to_i32_bool" | "fs_local_loose_equal" | "fs_local_fs_loose_nullish"
@@ -61,17 +64,62 @@ fn helper_limit(name: &str) -> Option<usize> {
         "get_property_or_array_value" | "fs_string_concat_seed" | "fs_string_concat_start" | "fs_concat_string_values" => {
             Some(MAX_HELPER)
         }
+        _ if unit => {
+            // Never inline `fs_unit_binding_read`, `fs_loop_read_gB*`, or
+            // `fs_global_read_*`, which `global_records` inspects in binary Wasm.
+            if name.starts_with("fs_branch_")
+                || name.starts_with("fs_local_fs_typeof_")
+                || name.starts_with("fs_local_typeof_")
+                || name.starts_with("fs_local_fs_unboxed_")
+                || name.starts_with("fs_local_fs_pair_")
+                || matches!(
+                    name,
+                    "fs_local_strict_equal"
+                        | "fs_local_strict_not_equal"
+                        | "fs_local_not_strict_equal"
+                        | "fs_local_logical_not"
+                        | "fs_local_is_null_or_undefined"
+                        | "fs_local_fs_is_immediate"
+                        | "fs_local_fs_equal_literal"
+                        | "fs_local_direct_agnostic_target"
+                        | "fs_local_method_target"
+                        | "fs_local_method_agnostic_target"
+                        | "fs_local_module_read_at"
+                        | "fs_is_immediate"
+                        | "fs_equal_literal"
+                )
+            {
+                Some(256)
+            } else if matches!(
+                name,
+                "fs_unit_box_i32"
+                    | "fs_unit_split_i32"
+                    | "fs_unit_scalar_arg_at"
+                    | "fs_hot_decode"
+                    | "fs_hot_decode_flat"
+            ) {
+                Some(384)
+            } else {
+                None
+            }
+        }
         _ => None,
     }
 }
 
-/// Each caller gets one private group of locals per helper. Capture every
-/// argument once, in stack order. Locals with a default value must start
-/// fresh even on a loop backedge. Non-nullable locals are already subject
-/// to Wasm's definite assignment rule.
+/// Share defaultable scratch locals across non-nested expansions in a caller,
+/// resetting body local defaults at the entry of each expanded block so loop
+/// backedges and repeated calls always observe Wasm default values.
 struct Expansion {
-    locals: Vec<ValType>,
     code: Vec<u8>,
+}
+
+fn is_poolable(ty: ValType) -> bool {
+    match ty {
+        ValType::I32 | ValType::I64 | ValType::F32 | ValType::F64 => true,
+        ValType::Ref(t) => t.nullable,
+        ValType::V128 => false,
+    }
 }
 
 fn expand(
@@ -79,6 +127,9 @@ fn expand(
     signature: &FuncType,
     body: &FunctionBody<'_>,
     base: u32,
+    extra: &mut Vec<ValType>,
+    budget: usize,
+    spent: &mut usize,
 ) -> Result<Option<Expansion>> {
     let block = match signature.results() {
         [] => BlockType::Empty,
@@ -88,17 +139,18 @@ fn expand(
     if signature.params().len() > 12 {
         return Ok(None);
     }
-    let mut locals = Vec::new();
-    let mut code = Vec::new();
+    let mut needed: Vec<(ValType, Option<I<'static>>)> = Vec::new();
     for ty in signature.params() {
-        locals.push(ValType::try_from(*ty)?);
+        let ty = ValType::try_from(*ty)?;
+        if matches!(ty, ValType::V128) {
+            return Ok(None);
+        }
+        needed.push((ty, None));
     }
-    for i in (0..locals.len() as u32).rev() {
-        I::LocalSet(base + i).encode(&mut code);
-    }
+    let param_count = needed.len();
     for local in body.get_locals_reader()? {
         let (count, ty) = local?;
-        if count > 16 || locals.len() + count as usize > 24 {
+        if count > 16 || needed.len() + count as usize > 24 {
             return Ok(None);
         }
         let ty = ValType::try_from(ty)?;
@@ -111,11 +163,37 @@ fn expand(
             ValType::V128 => return Ok(None),
         };
         for _ in 0..count {
-            if let Some(init) = &initial {
-                init.encode(&mut code);
-                I::LocalSet(base + locals.len() as u32).encode(&mut code);
-            }
-            locals.push(ty);
+            needed.push((ty, initial.clone()));
+        }
+    }
+
+    let mut used = vec![false; extra.len()];
+    let mut added: Vec<ValType> = Vec::new();
+    let mut local_map: Vec<u32> = Vec::with_capacity(needed.len());
+    for &(ty, _) in &needed {
+        if is_poolable(ty)
+            && let Some(slot) = (0..extra.len()).find(|&s| !used[s] && extra[s] == ty)
+        {
+            used[slot] = true;
+            local_map.push(base + slot as u32);
+        } else {
+            let slot = extra.len() + added.len();
+            added.push(ty);
+            local_map.push(base + slot as u32);
+        }
+    }
+    if extra.len() + added.len() > MAX_LOCALS as usize {
+        return Ok(None);
+    }
+
+    let mut code = Vec::new();
+    for i in (0..param_count).rev() {
+        I::LocalSet(local_map[i]).encode(&mut code);
+    }
+    for (idx, (_, initial)) in needed.iter().enumerate().skip(param_count) {
+        if let Some(init) = initial {
+            init.encode(&mut code);
+            I::LocalSet(local_map[idx]).encode(&mut code);
         }
     }
     // The outer block replaces the implicit function label. All other
@@ -137,9 +215,24 @@ fn expand(
             _ => {}
         }
         match op {
-            Op::LocalGet { local_index } => I::LocalGet(base + local_index).encode(&mut code),
-            Op::LocalSet { local_index } => I::LocalSet(base + local_index).encode(&mut code),
-            Op::LocalTee { local_index } => I::LocalTee(base + local_index).encode(&mut code),
+            Op::LocalGet { local_index } => {
+                let Some(&mapped) = local_map.get(local_index as usize) else {
+                    return Ok(None);
+                };
+                I::LocalGet(mapped).encode(&mut code);
+            }
+            Op::LocalSet { local_index } => {
+                let Some(&mapped) = local_map.get(local_index as usize) else {
+                    return Ok(None);
+                };
+                I::LocalSet(mapped).encode(&mut code);
+            }
+            Op::LocalTee { local_index } => {
+                let Some(&mapped) = local_map.get(local_index as usize) else {
+                    return Ok(None);
+                };
+                I::LocalTee(mapped).encode(&mut code);
+            }
             Op::Return => I::Br(depth).encode(&mut code),
             Op::ReturnCall { function_index } => {
                 I::Call(function_index).encode(&mut code);
@@ -150,7 +243,12 @@ fn expand(
             }
         }
     }
-    Ok(Some(Expansion { locals, code }))
+    if *spent + code.len() + 8 * added.len() > budget {
+        return Ok(None);
+    }
+    *spent += 8 * added.len();
+    extra.extend(added);
+    Ok(Some(Expansion { code }))
 }
 
 fn rewrite(
@@ -189,17 +287,15 @@ fn rewrite(
         let template = match templates.entry(function_index) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
-                let mut expansion = expand(module, signature, helper, base + extra.len() as u32)?;
-                if let Some(t) = &expansion {
-                    if extra.len() + t.locals.len() > MAX_LOCALS as usize
-                        || spent + t.code.len() + 8 * t.locals.len() > budget
-                    {
-                        expansion = None;
-                    } else {
-                        extra.extend_from_slice(&t.locals);
-                        spent += 8 * t.locals.len();
-                    }
-                }
+                let expansion = expand(
+                    module,
+                    signature,
+                    helper,
+                    base,
+                    &mut extra,
+                    budget,
+                    &mut spent,
+                )?;
                 entry.insert(expansion)
             }
         };
@@ -244,7 +340,7 @@ pub(super) fn run(module: &[u8], sites: &HashMap<&str, ((u64, u32), u32)>, unit:
                 let name = name?;
                 if super::derived_base(name.name).is_some_and(|base| sites.contains_key(base)) {
                     scripts.insert(name.index);
-                } else if let Some(limit) = helper_limit(name.name) {
+                } else if let Some(limit) = helper_limit(name.name, unit) {
                     ids.insert(name.index, limit);
                 }
             }
@@ -253,6 +349,8 @@ pub(super) fn run(module: &[u8], sites: &HashMap<&str, ((u64, u32), u32)>, unit:
     if ids.is_empty() || scripts.is_empty() {
         return Ok(Edits::new());
     }
+    let min_caller = if unit { MIN_UNIT_CALLER } else { MIN_CALLER };
+    let max_scan = if unit { MAX_UNIT_SCAN } else { MAX_SCAN };
     let mut types = None;
     let mut functions = None;
     let mut targets = Vec::new();
@@ -274,7 +372,7 @@ pub(super) fn run(module: &[u8], sites: &HashMap<&str, ((u64, u32), u32)>, unit:
                 let idx = imported + defined;
                 defined += 1;
                 let size = body.as_bytes().len();
-                if (MIN_CALLER..=MAX_SCAN).contains(&size) && scripts.contains(&idx) {
+                if (min_caller..=max_scan).contains(&size) && scripts.contains(&idx) {
                     callers.push((idx, body));
                 } else if size <= MAX_HELPER && ids.get(&idx).is_some_and(|limit| size <= *limit) {
                     targets.push((idx, body));
@@ -317,11 +415,15 @@ pub(super) fn run(module: &[u8], sites: &HashMap<&str, ((u64, u32), u32)>, unit:
         .collect();
     // The largest callers are the least likely to get any native inlining.
     callers.sort_unstable_by_key(|(idx, body)| (std::cmp::Reverse(body.as_bytes().len()), *idx));
-    let mut scan = MAX_SCAN;
+    let mut scan = max_scan;
     let mut growth = 0usize;
-    // A separate unit excludes the runtime itself. Allow 1.5% of that
-    // smaller image, keeping the same absolute cap as for whole programs.
-    let limit = MAX_GROWTH.min(module.len() / if unit { 67 } else { 160 });
+    // A separate `.tier` unit excludes the runtime itself and contains pure JS
+    // bodies whose out-of-line micro-helper calls spill caller-saved GP regs.
+    let limit = if unit {
+        (module.len() / 2).clamp(24 * 1024, 48 * 1024)
+    } else {
+        MAX_GROWTH.min(module.len() / 160)
+    };
     let mut edits = Edits::new();
     for (idx, body) in callers {
         if body.as_bytes().len() > scan || growth + 64 > limit {
@@ -329,7 +431,12 @@ pub(super) fn run(module: &[u8], sites: &HashMap<&str, ((u64, u32), u32)>, unit:
         }
         scan -= body.as_bytes().len();
         let params = signatures[&type_of(idx)].params().len() as u32;
-        if let Some(out) = rewrite(module, &body, params, &helpers, limit - growth - 8)? {
+        let caller_budget = (limit - growth - 8).min(if unit {
+            MAX_UNIT_CALLER_GROWTH
+        } else {
+            MAX_GROWTH
+        });
+        if let Some(out) = rewrite(module, &body, params, &helpers, caller_budget)? {
             // Include room for a longer body-size prefix.
             growth += out.len().saturating_sub(body.as_bytes().len()) + 4;
             edits.insert(idx, out);

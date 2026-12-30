@@ -243,6 +243,8 @@ mod tests {
         let wasm = r#"(module
             (type $cell (struct (field i32)))
             (func (export "run") (result i32)
+                ;; Without a loop the entry does not check the deadline.
+                (loop $never (br_if $never (i32.const 0)))
                 i32.const 42 struct.new $cell struct.get $cell 0))"#;
         let module = wasmtime::Module::new(&compiler, wasm).unwrap();
         let bytes = module.serialize().unwrap();

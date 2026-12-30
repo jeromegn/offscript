@@ -73,6 +73,19 @@ and shattered into dozens of tiny `.tier` units.
     turns once no live closure or continuation references them.
   - `OFFSCRIPT_TIER_STATS=1` logs `offscript-tier-consolidate` per consolidated
     super-unit.
+  - Every worker plans the same chunks from the same batches. Chunks do not
+    depend on a worker's own call counts, because workers share `.tier` files by
+    their contents: with different chunks each worker compiles its own.
+- **Namespaces with one unit** are recompiled the same way with the property
+  shapes their sites have seen, after 16 Node turns and 6 idle ones. Only units
+  with enough warm sites qualify (3 for at least 10 functions, 6 for 3 to 9, never
+  fewer functions), at most 4 per Store, warmest first.
+  `OFFSCRIPT_SINGLE_UNIT_TIER2=0` turns this off; `=1` recompiles up to 32 units
+  with any warm site.
+- **Property sites with a recorded shape** become constant shape tests in these
+  units: up to 40 per function and 8 per function on average over a unit (96 to
+  640 in all), functions with most recorded sites first. Sites without a record
+  keep the smaller limits of ordinary units.
 
 ## Cross-unit clone inlining and native built-in direct calls (default on)
 

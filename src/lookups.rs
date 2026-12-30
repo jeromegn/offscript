@@ -2490,6 +2490,19 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
                i32.ne br_if $neg_miss
                ref.null any return)"
         ));
+        // Without a prototype (null, or JavaScript's null as an i31), a name
+        // the receiver lacks is absent, and no site or chain record ever says
+        // so: `events.newListener` in each `emitter.on()`, for one.
+        let lone = crate::allocator::flat_body(&format!(
+            "(block $not_lone
+               local.get $object struct.get $Object $value ref.is_null i32.eqz br_if $not_lone
+               local.get $name i32.const 0 i32.le_s br_if $not_lone
+               local.get $shape struct.get $PropertyShape $filter
+               {key_bit_name} i64.and i64.const 0 i64.ne br_if $not_lone
+               local.get $object struct.get $Object $own_prototype
+               ref.test (ref null i31) i32.eqz br_if $not_lone
+               ref.null any return)"
+        ));
         // The validated hint can prove a second layout at the same slot.
         // Train it via tail-call so fs_read_compact_miss keeps zero non-tail
         // calls (no stack frame / callee-saved spills) while remaining >50
@@ -2510,6 +2523,7 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
 local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add local.set $shape_word
 local.get $site i32.load offset=8 local.set $record_word
 {pic}
+{lone}
 {neg}
 local.get $object local.set $target
 local.get $object local.set $map

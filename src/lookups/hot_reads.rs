@@ -871,7 +871,16 @@ pub(crate) fn promote(module: &mut WatModule, params: &ObjectParams, bodies: &BT
     let mut builtins = super::method_name_set(module, super::ARRAY_METHOD_NAMES);
     builtins.extend(super::method_name_set(module, super::EXTRA_STRING_METHOD_NAMES));
     let typed = module.is_frozen(&COMPACT_MISS[1..]);
-    let mut remaining = BATCH_COST;
+    let body_count = module
+        .own_function_values()
+        .filter(|f| body_name(&f.name).is_some())
+        .count();
+    let (batch_cost, func_cost) = if profiles.is_some() && body_count > 1 {
+        ((body_count * 3).clamp(BATCH_COST, 192), FUNCTION_COST)
+    } else {
+        (BATCH_COST, FUNCTION_COST)
+    };
+    let mut remaining = batch_cost;
     let mut stats = Stats::default();
     let mut need_decode_shape = false;
     let mut need_decode_flat = false;
@@ -895,7 +904,7 @@ pub(crate) fn promote(module: &mut WatModule, params: &ObjectParams, bodies: &BT
         let context = Context { function, objects: &objects, builtins: &builtins, reads, accessors, call_getter, anyref_array };
         let mut candidates = Vec::new();
         survey(&function.body.borrow(), false, &context, &mut candidates);
-        let (chosen, spent) = select(&candidates, FUNCTION_COST.min(remaining));
+        let (chosen, spent) = select(&candidates, func_cost.min(remaining));
         if chosen.is_empty() { continue; }
         remaining -= spent;
         let mut rewriter = Rewriter {
@@ -940,7 +949,7 @@ pub(crate) fn promote(module: &mut WatModule, params: &ObjectParams, bodies: &BT
     }
     if stats.functions != 0 && std::env::var_os("OFFSCRIPT_TIER_STATS").is_some() {
         eprintln!("offscript-hot-reads: functions {} reads {} methods {} shared {} cost {}",
-            stats.functions, stats.reads, stats.methods, stats.shared, BATCH_COST - remaining);
+            stats.functions, stats.reads, stats.methods, stats.shared, batch_cost.saturating_sub(remaining));
     }
     stats
 }

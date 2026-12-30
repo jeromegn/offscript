@@ -133,7 +133,64 @@ pub(crate) struct LiveGroups {
 /// One server's live namespaces. A reference here pins neither the unit
 /// nor its plan. A worker holds at most 128 plans, each with 1,024 entries.
 #[derive(Default)]
-pub(crate) struct BatchPlans(Mutex<std::collections::HashMap<String, Weak<LiveGroups>>>);
+pub(crate) struct BatchPlans {
+    groups: Mutex<std::collections::HashMap<String, Weak<LiveGroups>>>,
+    observations: Mutex<std::collections::HashMap<String, Arc<Observations>>>,
+}
+
+/// The hints that a unit was compiled with. Its code checks each of them.
+#[derive(Default)]
+pub(crate) struct Observations {
+    pub harvested: Arc<crate::lookups::compact_ic::HarvestedSnapshots>,
+    pub reads: crate::tier0::read_feedback::Snapshot,
+    pub params: crate::param_feedback::Snapshot,
+}
+
+/// Units whose observations a server keeps, some 1 KiB each and up to 30 KiB
+/// for a large consolidated one.
+const MAX_OBSERVED: usize = 512;
+
+impl BatchPlans {
+    /// The observations to compile `unit` with: a sibling's if they hold most
+    /// of `own`, or else `own`, which later siblings then find. `unit` names
+    /// everything else that its code depends on.
+    pub(crate) fn observations(&self, unit: String, own: Observations) -> Arc<Observations> {
+        let mut known = self.observations.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(sibling) = known.get(&unit)
+            && sibling.cover(&own)
+        {
+            return sibling.clone();
+        }
+        if known.len() == MAX_OBSERVED && !known.contains_key(&unit) { known.clear(); }
+        let own = Arc::new(own);
+        known.insert(unit, own.clone());
+        own
+    }
+}
+
+impl Observations {
+    /// Whether at least 7 in 8 of the facts of each kind in `other` are here.
+    fn cover(&self, other: &Self) -> bool {
+        let most = |same: usize, all: usize| same * 8 >= all * 7;
+        // Names that were linked late have other addresses in other Stores.
+        let kinds = |reads: &[(i32, crate::tier0::read_feedback::Hint)]| {
+            let mut kinds: Vec<u8> = reads.iter().map(|&(_, hint)| hint as u8).collect();
+            kinds.sort_unstable();
+            kinds
+        };
+        let harvested = other.harvested.iter().flat_map(|(id, sites)| {
+            let here = self.harvested.get(id);
+            sites.iter().map(move |(site, own)| here.and_then(|here| here.get(site)).is_some_and(|h| h.form() == own.form()))
+        });
+        let reads = other.reads.iter()
+            .filter(|&(id, reads)| self.reads.get(id).is_some_and(|here| kinds(here) == kinds(reads))).count();
+        let tags = |params: &crate::param_feedback::Snapshot, id| params.get(id).map_or(0, |params| crate::param_feedback::hint_tags(params));
+        let hinted = || other.params.keys().filter(|id| tags(&other.params, id) != 0);
+        let params = hinted().filter(|id| tags(&self.params, id) == tags(&other.params, id)).count();
+        let (same, all) = harvested.fold((0, 0), |(same, all), here| (same + usize::from(here), all + 1));
+        most(same, all) && most(reads, other.reads.len()) && most(params, hinted().count())
+    }
+}
 
 impl LiveGroups {
     fn new(groups: DemandGroups) -> Self {
@@ -317,7 +374,7 @@ impl Identity {
 
     pub(crate) fn live_groups(&self, batches: usize, shared: Option<&BatchPlans>) -> GroupSource {
         let Some(shared) = shared else { return GroupSource::Fixed(Arc::new(self.demand_groups(batches))) };
-        let plans = || shared.0.lock().unwrap_or_else(|error| error.into_inner());
+        let plans = || shared.groups.lock().unwrap_or_else(|error| error.into_inner());
         if let Some(live) = plans().get(&self.stem).and_then(Weak::upgrade) { return GroupSource::Live(live); }
         // Read the disk without the lock. If workers race, use the first result.
         let live = Arc::new(LiveGroups::new(self.demand_groups(batches)));
@@ -416,6 +473,38 @@ mod tests {
         }
         assert_eq!(wide.groups.len(), MAX_BATCHES);
         assert!(wide.encode().unwrap().len() as u64 <= MAX_BYTES);
+    }
+
+    #[test]
+    fn siblings_take_hints_that_cover_most_of_their_own() {
+        use crate::lookups::compact_ic::{HarvestedKind, HarvestedOwn, IcSiteKind};
+        use crate::tier0::read_feedback::Hint;
+        let observed = |sites: std::ops::Range<u16>, shape1: i32, slot1: i32, address: i32| Observations {
+            harvested: Arc::new([(3, sites.map(|at| ((IcSiteKind::Read, b"a\0".to_vec(), at),
+                HarvestedOwn { kind: HarvestedKind::OwnData, shape1, slot1, shape2: None, key_offset: 8 })).collect())].into()),
+            reads: [(3, vec![(address, Hint::Own), (address + 8, Hint::Missing)])].into(),
+            params: Default::default(),
+        };
+        let plans = BatchPlans::default();
+        let first = plans.observations("unit".into(), observed(0..16, 40, 2, 100));
+        let same = |other: &Arc<Observations>| Arc::ptr_eq(&first, other);
+        // Other shapes, another address of a name, and fewer or a few more sites.
+        assert!(same(&plans.observations("unit".into(), observed(0..16, 90, 2, 500))));
+        assert!(same(&plans.observations("unit".into(), observed(0..5, 90, 2, 500))));
+        assert!(same(&plans.observations("unit".into(), observed(0..18, 90, 2, 500))));
+        assert!(!same(&plans.observations("other".into(), observed(0..16, 40, 2, 100))));
+        // Another slot is another place, so nothing here would work for it.
+        assert!(!first.cover(&observed(0..16, 40, 3, 100)));
+        // Better hints replace the first ones for everyone after.
+        let better = plans.observations("unit".into(), observed(0..40, 90, 2, 500));
+        assert!(!same(&better));
+        assert!(Arc::ptr_eq(&better, &plans.observations("unit".into(), observed(0..16, 40, 2, 100))));
+        // A function that has observed something its sibling has not.
+        let mut more = observed(0..16, 40, 2, 100);
+        more.reads.insert(4, vec![(100, Hint::Accessor)]);
+        assert!(!better.cover(&more) && more.cover(&observed(0..16, 40, 2, 100)));
+        for unit in 0..2 * MAX_OBSERVED { plans.observations(unit.to_string(), Observations::default()); }
+        assert!(plans.observations.lock().unwrap().len() <= MAX_OBSERVED);
     }
 
     #[test]

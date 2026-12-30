@@ -414,8 +414,11 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
         ("node_argv", vec![], "i32.const 3 call $fs_node_text"),
         ("node_hrtime", vec![], "call $fs_node_hrtime"),
         ("node_write_std", vec![T::I32, T::Anyref], "local.get $a0 local.get $a1 call $fs_node_write_std call $new_boolean"),
-        ("node_set_tick_pending", vec![T::Anyref], "local.get $a0 call $fs_node_set_tick_pending"),
-        ("node_register_tick_drain", vec![T::Anyref], "local.get $a0 call $fs_node_register_tick_drain"),
+        ("node_tick_push", vec![T::Anyref, T::I32, T::Anyref, T::Anyref], "local.get $a0 local.get $a1 local.get $a2 local.get $a3 call $fs_node_tick_push"),
+        ("node_tick_push_all", vec![], "local.get $arguments call $fs_node_tick_push_all"),
+        ("node_events_names", vec![T::Anyref; 5], "local.get $a0 local.get $a1 local.get $a2 local.get $a3 local.get $a4 call $fs_node_events_names"),
+        ("node_events_add", vec![T::Anyref; 3], "local.get $a0 local.get $a1 local.get $a2 call $fs_node_events_add call $new_boolean"),
+        ("node_events_remove", vec![T::Anyref; 3], "local.get $a0 local.get $a1 local.get $a2 call $fs_node_events_remove call $new_boolean"),
         ("node_set_immediate", vec![T::Anyref], "local.get $a0 call $fs_node_set_immediate"),
         // The message of the last failed node:zlib/node:crypto host call.
         ("node_last_error", vec![], "i32.const 2 call $fs_node_text"),

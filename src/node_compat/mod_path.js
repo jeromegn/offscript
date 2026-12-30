@@ -1353,7 +1353,7 @@ const posix = {
    * @param {...string} args
    * @returns {string}
    */
-  join(a, b, c) {
+  join(a, b, c, d) {
     const n = arguments.length;
     if (n === 0)
       return '.';
@@ -1378,6 +1378,13 @@ const posix = {
       if (typeof a !== 'string') validateString(a, 'path');
       if (typeof b !== 'string') validateString(b, 'path');
       if (typeof c !== 'string') validateString(c, 'path');
+      if (fast && a.length > 0 && b.length > 0 && c.length > 0 &&
+          a.charCodeAt(a.length - 1) !== CHAR_FORWARD_SLASH &&
+          b.charCodeAt(0) !== CHAR_FORWARD_SLASH &&
+          b.charCodeAt(b.length - 1) !== CHAR_FORWARD_SLASH &&
+          c.charCodeAt(0) !== CHAR_FORWARD_SLASH) {
+        return normalizePosixNonEmpty(`${a}/${b}/${c}`);
+      }
       let joined = a;
       if (b.length > 0) {
         joined = joined.length === 0 ? b : (fast ? joinTwoPosix(joined, b) : `${joined}/${b}`);
@@ -1385,6 +1392,27 @@ const posix = {
       if (c.length > 0) {
         joined = joined.length === 0 ? c : (fast ? joinTwoPosix(joined, c) : `${joined}/${c}`);
       }
+      if (joined.length === 0) return '.';
+      return fast ? normalizePosixNonEmpty(joined) : posix.normalize(joined);
+    }
+    if (n === 4) {
+      if (typeof a !== 'string') validateString(a, 'path');
+      if (typeof b !== 'string') validateString(b, 'path');
+      if (typeof c !== 'string') validateString(c, 'path');
+      if (typeof d !== 'string') validateString(d, 'path');
+      if (fast && a.length > 0 && b.length > 0 && c.length > 0 && d.length > 0 &&
+          a.charCodeAt(a.length - 1) !== CHAR_FORWARD_SLASH &&
+          b.charCodeAt(0) !== CHAR_FORWARD_SLASH &&
+          b.charCodeAt(b.length - 1) !== CHAR_FORWARD_SLASH &&
+          c.charCodeAt(0) !== CHAR_FORWARD_SLASH &&
+          c.charCodeAt(c.length - 1) !== CHAR_FORWARD_SLASH &&
+          d.charCodeAt(0) !== CHAR_FORWARD_SLASH) {
+        return normalizePosixNonEmpty(`${a}/${b}/${c}/${d}`);
+      }
+      let joined = a;
+      if (b.length > 0) joined = joined.length === 0 ? b : (fast ? joinTwoPosix(joined, b) : `${joined}/${b}`);
+      if (c.length > 0) joined = joined.length === 0 ? c : (fast ? joinTwoPosix(joined, c) : `${joined}/${c}`);
+      if (d.length > 0) joined = joined.length === 0 ? d : (fast ? joinTwoPosix(joined, d) : `${joined}/${d}`);
       if (joined.length === 0) return '.';
       return fast ? normalizePosixNonEmpty(joined) : posix.normalize(joined);
     }

@@ -14,12 +14,8 @@
   const hostArgv = typeof __es.node_argv === 'function' ? __es.node_argv : null;
   const hostHrtime = typeof __es.node_hrtime === 'function' ? __es.node_hrtime : null;
   const hostWriteStd = typeof __es.node_write_std === 'function' ? __es.node_write_std : null;
-  const setTickPending = typeof __es.node_set_tick_pending === 'function' ? __es.node_set_tick_pending : null;
-  const registerTickDrain = typeof __es.node_register_tick_drain === 'function' ? __es.node_register_tick_drain : null;
-  // AsyncLocalStorage frame hooks (mod_async_hooks.js): each tick runs in the
-  // frame current when it was queued.
-  const getAsyncFrame = typeof __es.node_async_frame_get === 'function' ? __es.node_async_frame_get : null;
-  const setAsyncFrame = typeof __es.node_async_frame_set === 'function' ? __es.node_async_frame_set : null;
+  const tickPush = __es.node_tick_push;
+  const tickPushAll = __es.node_tick_push_all;
   // Optional hooks; used when a host provides them.
   const hostExit = typeof __es.node_exit === 'function' ? __es.node_exit : null;
   const hostChdir = typeof __es.node_chdir === 'function' ? __es.node_chdir : null;
@@ -34,123 +30,19 @@
   EventEmitter.call(process);
 
   // ---------------------------------------------------------------------------
-  // The stream finish and close ticks carry one or two arguments. Keep
-  // those inline, including explicit undefined, and only allocate an array
-  // for longer calls. Reuse up to four empty records per process. This
-  // covers a response, its socket and the request closing together.
-  let freeTicks = null, freeCount = 0;
-  let tickHead = null;
-  let tickTail = null;
-  let draining = false;
-  let microtaskDrainScheduled = false;
+  // process.nextTick. The runtime keeps the queue and runs it, each tick in
+  // the AsyncLocalStorage frame that queued it (fs_node_tick_run).
+  let exiting = false;
 
-  function signalTickPending() {
-    if (setTickPending !== null) {
-      setTickPending(1);
-    } else if (!microtaskDrainScheduled) {
-      // Without the host hook, drain from a microtask.
-      microtaskDrainScheduled = true;
-      queueMicrotask(drainFromMicrotask);
-    }
+  function nextTick(callback, a, b) {
+    if (typeof callback !== 'function') V.validateFunction(callback, 'callback');
+    if (exiting) return;
+    const count = arguments.length - 1;
+    if (count <= 2) tickPush(callback, count, a, b);
+    else ReflectApply(tickPushAll, undefined, arguments);
   }
-
-  function drainFromMicrotask() {
-    microtaskDrainScheduled = false;
-    drainTicks();
-  }
-
-  function nextTick(callback) {
-    V.validateFunction(callback, 'callback');
-    if (process._exiting) return;
-    const n = arguments.length - 1;
-    let a, b;
-    if (n === 1) {
-      a = arguments[1];
-    } else if (n === 2) {
-      a = arguments[1];
-      b = arguments[2];
-    } else if (n > 2) {
-      a = new Array(n);
-      for (let i = 1; i <= n; i++) a[i - 1] = arguments[i];
-    }
-    const frame = getAsyncFrame !== null ? getAsyncFrame() : null;
-    // Bursts of argument-free ticks can share a frame and one queue
-    // record. Bound the array even if each callback enqueues another.
-    if (n === 0 && tickTail !== null && tickTail.n === 0 && tickTail.frame === frame &&
-        (!tickTail.a || tickTail.a.length < 64)) {
-      if (!tickTail.a) { tickTail.a = []; tickTail.b = 0; }
-      tickTail.a.push(callback);
-      return;
-    }
-    let tick = freeTicks;
-    if (tick === null) {
-      tick = { __proto__: null, callback, frame, n, a, b, next: null };
-    } else {
-      freeCount--;
-      freeTicks = tick.next;
-      tick.next = null;
-      tick.callback = callback;
-      tick.frame = frame;
-      tick.n = n;
-      tick.a = a;
-      tick.b = b;
-    }
-    if (tickTail === null) {
-      if (!draining) signalTickPending();
-      tickHead = tick;
-    } else {
-      tickTail.next = tick;
-    }
-    tickTail = tick;
-  }
-
-  // Runs every queued tick, including ticks queued meanwhile. If a callback throws,
-  // the remaining ticks stay queued and pending.
-  function drainTicks() {
-    if (tickHead === null) return false;
-    draining = true;
-    // Each tick sets its own frame; the drain's frame returns at the end,
-    // also when a callback throws.
-    const prevFrame = getAsyncFrame !== null ? getAsyncFrame() : null;
-    try {
-      do {
-        const tick = tickHead;
-        const callback = tick.callback;
-        const n = tick.n;
-        if (setAsyncFrame !== null) setAsyncFrame(tick.frame);
-        const a = tick.a, b = tick.b;
-        if (n === 0 && a && b < a.length) {
-          tick.callback = a[b];
-          a[b] = undefined;
-          tick.b = b + 1;
-          callback();
-          continue;
-        }
-        tickHead = tick.next;
-        if (tickHead === null) tickTail = null;
-        // Unlink and clear the record before running user code. A nested
-        // nextTick can reuse it even when the current callback throws.
-        if (freeCount < 4) {
-          freeCount++;
-          tick.next = freeTicks;
-          tick.callback = tick.frame = tick.a = tick.b = null;
-          freeTicks = tick;
-        }
-        if (n === 1) callback(a);
-        else if (n === 2) callback(a, b);
-        else if (n === 0) callback();
-        else ReflectApply(callback, undefined, a);
-      } while (tickHead !== null);
-    } finally {
-      if (setAsyncFrame !== null) setAsyncFrame(prevFrame);
-      draining = false;
-      if (tickHead !== null) signalTickPending();
-      else if (setTickPending !== null) setTickPending(0);
-    }
-    return true;
-  }
-
-  if (registerTickDrain !== null) registerTickDrain(drainTicks);
+  // As in Node.js, whose function reads its other arguments from a rest array.
+  ObjectDefineProperty(nextTick, 'length', { value: 1, configurable: true });
 
   // ---------------------------------------------------------------------------
   // process.env: loaded from the host on first use.
@@ -629,8 +521,8 @@
   // Emits 'exit' once and returns the final exit code. Hosts may call this at shutdown.
   function emitProcessExit(code) {
     if (code !== undefined) process.exitCode = code;
-    if (!process._exiting) {
-      process._exiting = true;
+    if (!exiting) {
+      exiting = true;
       process.emit('exit', toExitCode(process.exitCode));
     }
     flushStdio();
@@ -857,7 +749,12 @@
   process.domain = null;
   process.debugPort = 9229;
   process.sourceMapsEnabled = false;
-  process._exiting = false;
+  // As in Node.js, an accessor of the state that nextTick reads.
+  ObjectDefineProperty(process, '_exiting', {
+    get() { return exiting; },
+    set(value) { exiting = !!value; },
+    enumerable: true, configurable: true,
+  });
   process.sourceMapsEnabled = false;
 
   // Node installs its default warning printer as an ordinary listener.

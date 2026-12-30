@@ -663,7 +663,7 @@ fn link_matching(
         )?;
     }
     if wanted("offscript:weak", "publish") {
-        wasmtime::offscript::link_weak_table_publisher(linker, |_| Ok(()))?;
+        wasmtime::offscript::link_weak_table_publisher(linker, true, |_| Ok(()))?;
     }
     if wanted("offscript:weak", "pop_slot") {
         linker.func_wrap(

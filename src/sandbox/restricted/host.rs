@@ -280,7 +280,7 @@ fn sentinel(
 fn link_weak(linker: &mut Linker<Host>) -> Result<()> {
     linker.func_wrap("offscript:weak", "ref", weak_ref)?;
     linker.func_wrap("offscript:weak", "sentinel", sentinel)?;
-    wasmtime::offscript::link_weak_table_publisher(linker, |host| {
+    wasmtime::offscript::link_weak_table_publisher(linker, false, |host| {
         host.budget.charge(1)?;
         host.reserve_weak()?;
         Ok(())

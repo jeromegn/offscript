@@ -44,6 +44,46 @@ warm restarts:
   per active multi-worker `Engine` (holding no Store or GC roots). Evicting an
   engine or calling host memory trim immediately drops its cached modules.
 
+### One unit for workers that have seen different things
+
+Once a module's units have settled, a worker compiles them again as a few
+larger ones, using what its inline caches have learned. That used to tie the
+result to the worker. Hidden classes are numbered in the order in which a
+Store creates them, and the code compared with those numbers. The four workers
+of a Next.js server compiled 37 MB of WebAssembly this way for functions that
+need about 7 MB.
+
+- **Shapes belong to the instance.** The code bakes in where a property lies
+  (own or on the prototype, and its slot) and compares the object's shape with
+  a global of its unit's instance. Each Store sets these globals when it links
+  the unit, from its own caches. A site that the Store has not seen, or has seen
+  in another place, gets a number that no shape has and works from its inline
+  cache as in Tier 1. The comparison reads memory next to the instance
+  instead of an immediate, which takes no extra instruction.
+- **The first worker's hints serve its siblings.** Property reads, parameter
+  types and harvested sites are only hints: the code checks each of them. If
+  the hints of a sibling's unit for the same functions hold at least 7 in 8 of
+  a worker's own, the worker asks for that unit. Otherwise its own hints replace
+  the sibling's. A server keeps the hints of at most 512 units.
+
+Measured on a Next.js app with four workers and 64 connections: two runs of the
+build without this change and eight with it. The table shows medians, with the
+range in brackets.
+
+| | Without | With |
+| --- | --- | --- |
+| Compiler CPU time | 118 s (116-119) | 93 s (74-101) |
+| WebAssembly compiled | 54 MB (52-56) | 43 MB (35-45) |
+| HTML requests/s, median while warming up | 915 (866-963) | 1,105 (817-1,502) |
+| HTML requests/s, the 5 s after both warmups | 2,458 (2,451-2,465) | 3,669 (3,124-3,886) |
+
+The runs vary because the order in which the workers become hot does.
+
+One worker has no siblings, and its throughput and instruction counts do not
+change. Workers still compile overlapping units when they consolidate at
+different times, because each one takes the functions that are hot by then.
+`OFFSCRIPT_LIVE_GROUPS=0` also turns off the sharing of hints.
+
 ## Shared address bases
 
 Workers place each position-independent unit's data and function entries in

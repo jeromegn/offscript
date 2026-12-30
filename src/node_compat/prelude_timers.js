@@ -247,29 +247,49 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Immediates: one FIFO list started by a single runtime timer per batch.
-  // Immediates queued while a batch runs wait for the next batch, as in Node.
-  // Each callback is its own task: its ticks and promise jobs run before the
-  // next one, but timers wait for the batch.
-  let immHead = null;
-  let immTail = null;
+  // Immediates: one bounded dense Array ring buffer started by a single runtime
+  // timer per batch. Immediates queued while a batch runs land past `immBatchLen`
+  // and wait for the next batch, as in Node, without mutating `_idleNext` /
+  // `_idlePrev` properties on `Immediate` instances.
+  const IMM_INIT_CAP = 64;
+  const IMM_SHRINK_THRESHOLD = 256;
+  let immCap = IMM_INIT_CAP;
+  let immMask = IMM_INIT_CAP - 1;
+  let immRing = new Array(IMM_INIT_CAP);
+  let immRead = 0;
+  let immBatchLen = 0;
+  let immTotalLen = 0;
   let immScheduled = false;
-  let batchHead = null;
-  let batchTail = null;
+
+  function growImmRing() {
+    const newCap = immCap << 1;
+    const next = new Array(newCap);
+    for (let i = 0; i < immTotalLen; i++) {
+      next[i] = immRing[(immRead + i) & immMask];
+    }
+    immCap = newCap;
+    immMask = newCap - 1;
+    immRing = next;
+    immRead = 0;
+  }
+
+  function shrinkImmRing() {
+    immCap = IMM_INIT_CAP;
+    immMask = IMM_INIT_CAP - 1;
+    immRing = new Array(IMM_INIT_CAP);
+    immRead = 0;
+  }
 
   class Immediate {
     constructor(callback, args) {
-      this._idleNext = null;
-      this._idlePrev = null;
       this._onImmediate = callback;
       this._argv = args;
       this._destroyed = false;
       this[kRefed] = true;
       this[kFrame] = getAsyncFrame !== null ? getAsyncFrame() : null;
-      if (immTail === null) immHead = this;
-      else immTail._idleNext = this;
-      this._idlePrev = immTail;
-      immTail = this;
+      if (immTotalLen === immCap) growImmRing();
+      immRing[(immRead + immTotalLen) & immMask] = this;
+      immTotalLen++;
       if (!immScheduled) {
         immScheduled = true;
         rawSetTimeout(processImmediates, 0);
@@ -294,34 +314,32 @@
       clearImmediate(this);
     }
   }
+  Immediate.prototype._idleNext = null;
+  Immediate.prototype._idlePrev = null;
 
   function processImmediates() {
     immScheduled = false;
-    if (immHead !== null) {
-      // A nested drain can start a batch before the last one has ended.
-      if (batchHead === null) batchHead = immHead;
-      else batchTail._idleNext = immHead;
-      batchTail = immTail;
-      immHead = immTail = null;
-    }
+    immBatchLen = immTotalLen;
     runImmediate();
   }
 
   function runImmediate() {
-    let imm = batchHead;
-    while (imm !== null && imm._onImmediate === null) {
-      const next = imm._idleNext;
-      imm._idleNext = imm._idlePrev = null;
-      imm = next;
+    let imm = null;
+    while (immBatchLen > 0) {
+      const candidate = immRing[immRead];
+      immRing[immRead] = undefined;
+      immRead = (immRead + 1) & immMask;
+      immBatchLen--;
+      immTotalLen--;
+      if (candidate._onImmediate !== null) {
+        imm = candidate;
+        break;
+      }
     }
     if (imm === null) {
-      batchHead = batchTail = null;
+      if (immTotalLen === 0 && immCap > IMM_SHRINK_THRESHOLD) shrinkImmRing();
       return;
     }
-    batchHead = imm._idleNext;
-    if (batchHead === null) batchTail = null;
-    imm._idleNext = null;
-    imm._idlePrev = null;
     const callback = imm._onImmediate;
     imm._onImmediate = null;
     imm._destroyed = true;
@@ -342,7 +360,8 @@
     } finally {
       if (setAsyncFrame !== null) setAsyncFrame(prevFrame);
       // Also after a throw: the host reports it and the batch goes on.
-      if (batchHead !== null) setNextImmediate(runImmediate);
+      if (immBatchLen > 0) setNextImmediate(runImmediate);
+      else if (immTotalLen === 0 && immCap > IMM_SHRINK_THRESHOLD) shrinkImmRing();
     }
   }
 

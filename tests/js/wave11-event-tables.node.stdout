@@ -1,0 +1,78 @@
+true
+true
+true
+true
+true
+true
+true
+true
+true
+names 9 0,12,finish,xy,__proto__,constructor,a b,,Symbol(s) 1,1,1,1,1,1,1,1,1
+a names finish
+a names xy
+a names 12
+a names 0
+a names __proto__
+a names constructor
+a names Symbol(s)
+a names a b
+a names 
+true
+true
+true
+true
+names 5 0,12,xy,constructor,a b 1,1,1,1,1
+names 6 0,12,xy,constructor,a b,finish 1,1,1,1,1,1
+names 0  
+null one
+false one null 
+true three
+b several 1
+a several 1
+b several 1
+b several 2
+a several 2
+several 1 t 1
+several 1 w 1
+several 0  
+a several 3
+several 0  
+getter 2
+several 0  
+new removeListener false 0
+new t true 0
+new u true 0
+removed t true 0
+removed u true 0
+meta 2 newListener,removeListener 1,1
+on ERR_INVALID_ARG_TYPE
+prependListener ERR_INVALID_ARG_TYPE
+once ERR_INVALID_ARG_TYPE
+removeListener ERR_INVALID_ARG_TYPE
+bad 0  
+on ERR_INVALID_ARG_TYPE
+prependListener ERR_INVALID_ARG_TYPE
+once ERR_INVALID_ARG_TYPE
+removeListener ERR_INVALID_ARG_TYPE
+bad 0  
+on ERR_INVALID_ARG_TYPE
+prependListener ERR_INVALID_ARG_TYPE
+once ERR_INVALID_ARG_TYPE
+removeListener ERR_INVALID_ARG_TYPE
+bad 0  
+on ERR_INVALID_ARG_TYPE
+prependListener ERR_INVALID_ARG_TYPE
+once ERR_INVALID_ARG_TYPE
+removeListener ERR_INVALID_ARG_TYPE
+bad 0  
+sets 3
+accessor 1 u 1
+object shared 0
+own 1 t 1
+name,_events,_eventsCount
+a bare 5
+1 true 5
+TypeError
+TypeError
+1.5 u
+total 6306300

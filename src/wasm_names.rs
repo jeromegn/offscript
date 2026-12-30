@@ -280,6 +280,25 @@ pub(crate) fn locate_batch_frames(
     locate(module, sites, class_prefixes, Default::default())
 }
 
+/// Inline unit-local micro-helpers in promoted `.tier` batch bodies before
+/// stripping call-site markers and encoding frame source locations.
+pub(crate) fn locate_optimized_batch_frames(
+    module: Vec<u8>,
+    sites: &std::collections::HashMap<&str, ((u64, u32), u32)>,
+    class_prefixes: &std::collections::HashMap<String, u32>,
+) -> Result<Vec<u8>> {
+    let edits = if sites.is_empty()
+        || keep_all()
+        || crate::branch_hints::enabled()
+        || std::env::var_os("OFFSCRIPT_INLINE_UNIT_HELPERS").is_some_and(|v| v == "0")
+    {
+        Default::default()
+    } else {
+        crate::timings::time("inline unit helpers", || inline_helpers::run(&module, sites, true))?
+    };
+    locate(module, sites, class_prefixes, edits)
+}
+
 fn locate(
     module: Vec<u8>,
     sites: &std::collections::HashMap<&str, ((u64, u32), u32)>,

@@ -444,12 +444,18 @@ pub(super) struct Workers {
 /// stack. End them after a quiet period; the next hot batch starts new ones.
 const POOL_IDLE: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// How often to look after the units that have arrived meanwhile.
+const TEND: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// The worker threads. Completions live in `Pool`, so expiry loses none.
 struct Compiler {
     threads: usize,
     idle: std::time::Duration,
     #[cfg(target_os = "linux")]
     cpus: Vec<usize>,
+    /// Called now and then while units arrive and once after the last ones, on
+    /// the thread that watches for idleness.
+    tend: Box<dyn Fn() + Send + Sync>,
     state: std::sync::Mutex<CompilerState>,
 }
 
@@ -474,10 +480,15 @@ impl Drop for Lease {
 }
 
 impl Compiler {
-    fn new(threads: usize, idle: std::time::Duration) -> Result<Arc<Self>> {
+    fn new(
+        threads: usize,
+        idle: std::time::Duration,
+        tend: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Arc<Self>> {
         Ok(Arc::new(Self {
             threads,
             idle,
+            tend: Box::new(tend),
             #[cfg(target_os = "linux")]
             cpus: worker_cpus()?,
             state: std::sync::Mutex::new(CompilerState {
@@ -553,18 +564,27 @@ impl Compiler {
         let (alive, ended) = mpsc::channel();
         let compiler = Arc::downgrade(self);
         let idle = self.idle;
-        // One wake per quiet period while threads exist, and none after. If
-        // this thread cannot start, the workers simply stay.
+        // A few wakes while threads exist, and none after. If this thread
+        // cannot start, the workers simply stay.
         let _ = std::thread::Builder::new()
             .name("offscript-tier-idle".into())
             .stack_size(256 * 1024)
             .spawn(move || {
-                let mut wait = idle;
-                while ended.recv_timeout(wait) == Err(mpsc::RecvTimeoutError::Timeout) {
+                let interval = TEND.min(idle);
+                let mut tended = None;
+                while ended.recv_timeout(interval) == Err(mpsc::RecvTimeoutError::Timeout) {
                     let Some(compiler) = compiler.upgrade() else { return };
                     let mut state = compiler.state();
-                    let left = idle.saturating_sub(state.used.elapsed());
-                    if state.leases == 0 && left.is_zero() {
+                    let used = state.used;
+                    let quiet = used.elapsed();
+                    if tended != Some(used) {
+                        // The guest may still have to load the last units.
+                        if state.leases == 0 && quiet >= interval { tended = Some(used); }
+                        drop(state);
+                        (compiler.tend)();
+                        continue;
+                    }
+                    if state.leases == 0 && quiet >= idle {
                         let expired = state.running.take();
                         drop(state);
                         drop(expired);
@@ -598,7 +618,6 @@ impl Compiler {
                         }
                         return;
                     }
-                    wait = if left.is_zero() { idle } else { left };
                 }
             });
         Ok((threads, alive))
@@ -742,7 +761,10 @@ impl Workers {
 
     fn start(&mut self) -> Result<Lease> {
         if let Some(pool) = &self.pool { return pool.compiler.start(); }
-        let compiler = Compiler::new(self.threads, POOL_IDLE)?;
+        let engine = self.engine.clone();
+        let compiler = Compiler::new(self.threads, POOL_IDLE, move || {
+            super::back_units_with_huge_pages(&engine);
+        })?;
         let lease = compiler.start()?;
         let (done, results) = mpsc::sync_channel(self.threads);
         let ready = Arc::new(AtomicBool::new(false));
@@ -755,7 +777,9 @@ impl Workers {
 #[test]
 fn idle_tier_threads_expire_and_restart() {
     use std::time::{Duration, Instant};
-    let compiler = Compiler::new(1, Duration::from_millis(20)).unwrap();
+    let (tend, tended) = mpsc::channel();
+    let compiler =
+        Compiler::new(1, Duration::from_millis(20), move || tend.send(()).unwrap()).unwrap();
     assert!(compiler.running().is_none());
     for _ in 0..2 {
         let lease = compiler.start().unwrap();
@@ -774,6 +798,7 @@ fn idle_tier_threads_expire_and_restart() {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(compiler.running().is_none());
+        assert_ne!(tended.try_iter().count(), 0);
     }
 }
 
@@ -784,7 +809,7 @@ fn tier_threads_of_a_pinned_guest_keep_every_allowed_cpu() {
     use crate::affinity::tests::{allowed, on_pinned_thread};
     on_pinned_thread(|before| {
         let own = allowed();
-        let compiler = Compiler::new(1, std::time::Duration::from_secs(10)).unwrap();
+        let compiler = Compiler::new(1, std::time::Duration::from_secs(10), || {}).unwrap();
         let lease = compiler.start().unwrap();
         let (done, mask) = mpsc::channel();
         compiler.spawn(&lease, move || done.send(allowed()).unwrap());

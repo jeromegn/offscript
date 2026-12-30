@@ -5660,7 +5660,7 @@ fn compile_lazy_bodies_with_xm(runtime: &Runtime, request: &crate::lazy::LazyReq
     time("lazy function sources", || jawsm::resolve_function_sources(&mut module, &translator.source_table)).map_err(anyhow::Error::msg)?;
     let sites_start = module.data_offset.checked_add(3).context("data overflow")? & !3;
     let sites_end = crate::lookups::place_read_sites(&mut module, &site_functions, sites_start)?;
-    let (ic_layout, harvested_cells) = if background_ids.is_some()
+    let (mut ic_layout, harvested_cells) = if background_ids.is_some()
         && !portable
         && !fixed_control
         && runtime.options.optimize_lookups
@@ -5867,12 +5867,25 @@ fn compile_lazy_bodies_with_xm(runtime: &Runtime, request: &crate::lazy::LazyReq
     time("landing pads", || crate::call_protocol::landing_pads(&mut module, counts));
     crate::call_protocol::localize_budget(&mut module, counts);
     let reads = profiles.map(|p| p.1).filter(|reads| !reads.is_empty());
+    let mut site_constants = Vec::new();
     if runtime.options.optimize_lookups && program.tiered && program.batch_full_tier(request.batch)
         && crate::lookups::compact_ic::enabled()
     {
         time("compact ic", || {
-            crate::lookups::compact_ic::run_sites(&mut module, Some(&harvested_cells))
+            crate::lookups::compact_ic::run_sites(&mut module, Some(&harvested_cells), &mut site_constants)
         });
+    }
+    // Two shape words per site with a constant path, which each Store that
+    // installs this unit fills in.
+    let shape_words = module.data_offset.checked_add(3).context("data overflow")? & !3;
+    module.data_offset = shape_words + 8 * site_constants.len();
+    let load_shapes = crate::lookups::compact_ic::place_shape_globals(&mut module, &site_constants, shape_words)?;
+    if !site_constants.is_empty() {
+        let at: HashMap<i32, usize> = site_constants.iter().enumerate().map(|(at, &(cell, _))| (cell, at)).collect();
+        for site in ic_layout.iter_mut().flat_map(|function| &mut function.sites) {
+            let Some(&at) = i32::try_from(data_start + site.rel_offset).ok().and_then(|cell| at.get(&cell)) else { continue };
+            site.constant = Some((u32::try_from(shape_words + 8 * at)? - data_start, site_constants[at].1));
+        }
     }
     if runtime.options.optimize_lookups && program.tiered && program.batch_full_tier(request.batch)
         && crate::lookups::hot_reads::enabled()
@@ -5910,6 +5923,9 @@ fn compile_lazy_bodies_with_xm(runtime: &Runtime, request: &crate::lazy::LazyReq
             names.push((u32::try_from(*offset)?, bytes.clone()));
         }
     }
+    for word in data[shape_words - data_start..][..8 * site_constants.len()].chunks_exact_mut(4) {
+        word.copy_from_slice(&crate::lookups::compact_ic::NO_SHAPE.to_le_bytes());
+    }
     let relocations = data_literal_relocations(&module, &data, data_start)?;
     if background_ids.is_some() && !fixed_control { index_data_literal_keys(&module, &mut data, data_start, &names)?; }
     let bases = module.function_tables.keys().map(|name| (name.to_string(), table_length)).collect();
@@ -5932,6 +5948,7 @@ fn compile_lazy_bodies_with_xm(runtime: &Runtime, request: &crate::lazy::LazyReq
     entry.add_instruction(W::Identifier(crate::allocator::flat_body(
         "global.get $fs_unit_linked i32.eqz if call $fs_dynamic_link end",
     )));
+    entry.add_instructions(load_shapes);
     entry.add_instructions(vec![W::call("$init"), W::ref_null_any()]);
     module.add_function(entry);
     emit_xm_exports(&mut module, xm_targets);
@@ -5945,7 +5962,16 @@ fn compile_lazy_bodies_with_xm(runtime: &Runtime, request: &crate::lazy::LazyReq
     let wasm = time("lazy prune names", || crate::wasm_names::prune(wasm))?;
     // The batch's own bodies were created by the stubs of an earlier unit.
     let roots = installs.iter().zip(frame_roots).map(|((_, wat, _, _), site)| (wat.as_str(), site));
-    let mut wasm = crate::wasm_names::locate_batch_frames(wasm, &frame_sites(&translator, roots), &class_prefixes)?;
+    let sites = frame_sites(&translator, roots);
+    let mut wasm = if runtime.options.optimize_function_tables
+        && program.tiered
+        && program.batch_full_tier(request.batch)
+        && (!harvested_cells.is_empty() || program.batches() == 1)
+    {
+        crate::wasm_names::locate_optimized_batch_frames(wasm, &sites, &class_prefixes)?
+    } else {
+        crate::wasm_names::locate_batch_frames(wasm, &sites, &class_prefixes)?
+    };
     append_data_literal_keys(&mut wasm, &relocations);
     if std::env::var_os("OFFSCRIPT_TIER_STATS").is_some() {
         let spans: Vec<_> = ids.iter().map(|id| {
@@ -9854,32 +9880,39 @@ print(eval("var local = read(10); local * 2"));"#;
         let sparse = |i| FuncKey::ArrayToWasmTrampoline(
             StaticModuleIndex::from_u32(0), DefinedFuncIndex::from_u32(i),
         );
-        let mut builder = CompiledFunctionsTableBuilder::new();
-        builder.push_func(key(0), FunctionLoc { start: 0, length: 10 }, FilePos::new(11));
-        builder.push_func(key(3), FunctionLoc { start: 20, length: 10 }, FilePos::new(22));
-        builder.push_func(sparse(2), FunctionLoc { start: 40, length: 10 }, FilePos::none());
-        builder.push_func(sparse(7), FunctionLoc { start: 60, length: 10 }, FilePos::none());
-        let mut table = builder.finish();
-        let serialized = postcard::to_allocvec(&table).unwrap();
-        let owner = std::sync::Arc::new(table.function_locations().to_vec());
-        let weak = std::sync::Arc::downgrade(&owner);
-        // SAFETY: the retained Arc owns this immutable allocation.
-        unsafe { table.set_mapped_function_locations(&owner, owner.clone()) };
-        drop(owner);
-        assert!(weak.upgrade().is_some());
-        assert_eq!(postcard::to_allocvec(&table).unwrap(), serialized);
-        let owned: CompiledFunctionsTable = postcard::from_bytes(&serialized).unwrap();
-        for i in 0..10 {
-            for k in [key(i), sparse(i)] {
-                assert_eq!(table.func_loc(k), owned.func_loc(k));
-                assert_eq!(table.src_loc(k), owned.src_loc(k));
+        // Functions in the order of their keys, and hot ones first.
+        for starts in [[0, 20, 40, 60], [60, 0, 20, 40]] {
+            let mut builder = CompiledFunctionsTableBuilder::new();
+            for (at, function, source) in [
+                (0, key(0), FilePos::new(11)), (1, key(3), FilePos::new(22)),
+                (2, sparse(2), FilePos::none()), (3, sparse(7), FilePos::none()),
+            ] {
+                builder.push_func(function, FunctionLoc { start: starts[at], length: 10 }, source);
             }
+            let mut table = builder.finish();
+            assert_eq!(table.text_order().is_empty(), starts.is_sorted());
+            let serialized = postcard::to_allocvec(&table).unwrap();
+            let owner = std::sync::Arc::new((table.function_locations().to_vec(), table.text_order().to_vec()));
+            let weak = std::sync::Arc::downgrade(&owner);
+            // SAFETY: the retained Arc owns these immutable allocations.
+            unsafe { table.set_mapped_function_locations(&owner.0, &owner.1, owner.clone()) };
+            drop(owner);
+            assert!(weak.upgrade().is_some());
+            assert_eq!(postcard::to_allocvec(&table).unwrap(), serialized);
+            let owned: CompiledFunctionsTable = postcard::from_bytes(&serialized).unwrap();
+            for i in 0..10 {
+                for k in [key(i), sparse(i)] {
+                    assert_eq!(table.func_loc(k), owned.func_loc(k));
+                    assert_eq!(table.src_loc(k), owned.src_loc(k));
+                }
+            }
+            for offset in 0..80 {
+                assert_eq!(table.func_by_text_offset(offset), owned.func_by_text_offset(offset));
+            }
+            assert_eq!(table.func_by_text_offset(starts[0]), Some(key(0)));
+            drop(table);
+            assert!(weak.upgrade().is_none(), "the table releases its artifact owner");
         }
-        for offset in 0..80 {
-            assert_eq!(table.func_by_text_offset(offset), owned.func_by_text_offset(offset));
-        }
-        drop(table);
-        assert!(weak.upgrade().is_none(), "the table releases its artifact owner");
     }
 
     /// A unit compiled by the engine's quick compiler (`quick_module`, as
@@ -10537,13 +10570,14 @@ mod non_collecting_tests {
         let at = bytes.windows(MARKER.len() + 2).position(|w|
             w[1] as usize == MARKER.len() && &w[2..] == MARKER.as_bytes()).unwrap();
         // ABI 8/9 requires the reserved null header for compiled type
-        // tests. Neither earlier layout supplies that guarantee.
-        assert!((8..=9).contains(&bytes[at]));
+        // tests, and 10/11 the order of functions in the text. No earlier
+        // layout supplies both.
+        assert!((10..=11).contains(&bytes[at]));
         // SAFETY: this is this engine's own trusted artifact. Only its engine
         // version tag is altered below; executable code and relocations stay
         // intact even if rejection were accidentally broken.
         assert!(unsafe { wasmtime::Module::deserialize(&engine, &bytes) }.is_ok());
-        for legacy in 0..8 {
+        for legacy in 0..10 {
             bytes[at] = legacy;
             let error = unsafe { wasmtime::Module::deserialize(&engine, &bytes) }.err().unwrap();
             assert!(format!("{error:#}").contains("mismatched version in engine section"));
@@ -10592,6 +10626,7 @@ mod non_collecting_tests {
               (type $s (struct (field i32)))
               (import "r" "leaf" (func $leaf))
               (func (export "run") (result i32) (local $x (ref null $s))
+                (loop $never (br_if $never (i32.const 0)))
                 i32.const 42 struct.new $s local.set $x
                 call $leaf
                 local.get $x struct.get $s 0)
@@ -10620,7 +10655,8 @@ mod non_collecting_tests {
             let trapped = wasmtime::Instance::new(&mut store, &module, &[trap.into()]).unwrap();
             assert!(trapped.get_typed_func::<(), i32>(&mut store, "run").unwrap().call(&mut store, ()).is_err());
             store.gc(None).unwrap();
-            // The caller's epoch check remains and interrupts the next entry.
+            // The caller has a loop, so its epoch check remains and interrupts
+            // the next entry.
             engine.increment_epoch();
             assert!(run.call(&mut store, ()).is_err());
         }

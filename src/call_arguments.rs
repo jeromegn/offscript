@@ -2793,6 +2793,7 @@ fn direct_getter_dispatch(module: &mut WatModule, entries: &[tarnik_ast::Name], 
     function.locals_counters.clear();
     for (local, ty) in [
         ("$binding", T::I32),
+        ("$depth", T::I32),
         ("$env", T::r#ref("$Scope")),
         ("$bound", T::Anyref),
     ] {
@@ -2805,14 +2806,19 @@ fn direct_getter_dispatch(module: &mut WatModule, entries: &[tarnik_ast::Name], 
            local.get {getter} local.get {receiver} return_call $fs_call_getter_intrinsic
          end
          local.get {getter} struct.get $Function $builtin local.tee $binding
-         i32.const 8032 i32.and i32.const 96 i32.eq
+         i32.const 96 i32.and i32.const 96 i32.eq
          if
            global.get $fs_call_budget i32.const 0 i32.gt_s
            if
              local.get {getter} struct.get $Function $scope local.set $env
-             local.get $binding i32.const 128 i32.and
+             local.get $binding i32.const 7 i32.shr_s i32.const 63 i32.and local.tee $depth
              if
-               local.get $env struct.get $Scope $parent ref.cast (ref $Scope) local.set $env
+               (block $walk_done
+                 (loop $walk
+                   local.get $env struct.get $Scope $parent ref.cast (ref $Scope) local.set $env
+                   local.get $depth i32.const 1 i32.sub local.tee $depth
+                   br_if $walk
+                   br $walk_done))
              end
              local.get $env struct.get $Scope $entries
              local.get $binding i32.const 12 i32.shr_s i32.const 32766 i32.and i32.const 1 i32.add

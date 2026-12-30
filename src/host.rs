@@ -1524,6 +1524,10 @@ pub fn runtime_config() -> Config {
         // Hosts call guest functions only through exports, so other functions
         // need no host entry trampolines (docs/large-scripts.md).
         .offscript_host_entries_for_exports_only(true)
+        // Runtime helpers are small and called tens of thousands of times per
+        // request: those that run boundedly omit their entry epoch check, and
+        // small frames check the stack limit in one comparison.
+        .offscript_light_entries(true)
         // Units compiled while their script waits (inline scripts, `eval`,
         // `Function`: `units::quick_module`) compile quickly
         // (docs/compiler-throughput.md).

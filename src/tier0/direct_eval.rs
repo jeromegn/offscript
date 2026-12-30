@@ -165,11 +165,20 @@ pub(super) fn install(module: &mut WatModule) {
          end
          local.get $fields local.get $entry struct.set $fs_direct_fields $last");
     // A field of a run (FieldDefineRun, flags 4): joins the class's last
-    // entry when that is a run, else starts one.
+    // entry when that is a run, else starts one. `fresh` is 0 for an ordinary
+    // literal value, 1 for a fresh `{}` object in the class's definition realm,
+    // or 2 for a fresh `[]` array in the class's definition realm.
     crate::ecmascript::raw(module, "fs_tier0_class_field_run",
-        &[("$constructor", T::r#ref("$Function")), ("$key", T::I32), ("$value", T::Anyref)], None,
+        &[("$constructor", T::r#ref("$Function")), ("$key", T::I32), ("$value", T::Anyref), ("$fresh", T::I32)], None,
         &[("$last", T::ref_null(field))],
-        "local.get $constructor struct.get $Function $this ref.test (ref $fs_direct_fields) if
+        "local.get $fresh i32.const 1 i32.eq if
+           local.get $key i32.const 1073741824 i32.or local.set $key
+           global.get $global_object_prototype local.set $value
+         else local.get $fresh i32.const 2 i32.eq if
+           local.get $key i32.const 536870912 i32.or local.set $key
+           global.get $global_array_prototype local.set $value
+         end end
+         local.get $constructor struct.get $Function $this ref.test (ref $fs_direct_fields) if
            local.get $constructor struct.get $Function $this ref.cast (ref $fs_direct_fields) struct.get $fs_direct_fields $last local.tee $last
            ref.is_null i32.eqz if
              local.get $last ref.as_non_null struct.get $fs_direct_field $flags i32.const 4 i32.eq if
@@ -616,27 +625,58 @@ impl<'a> Emitter<'a, '_> {
             }
             if let ClassElement::PropertyDefinition(property) = element {
                 let saved = self.next;
-                // A public instance field named by an identifier, with a
-                // literal value or none: part of a run (FieldDefineRun), no
-                // initialiser function.
-                let literal = |value: &Expression<'_>| match value.get_inner_expression() {
-                    Expression::NumericLiteral(_) | Expression::StringLiteral(_) | Expression::BooleanLiteral(_)
-                    | Expression::NullLiteral(_) => true,
-                    Expression::UnaryExpression(u) => u.operator == oxc_syntax::operator::UnaryOperator::UnaryNegation
-                        && matches!(u.argument, Expression::NumericLiteral(_)),
-                    _ => false,
+                // A public instance field named by an identifier or non-index
+                // string literal, with a literal/empty-container value or none:
+                // part of a run (FieldDefineRun), no Tier-0 initialiser closure.
+                let run_kind = |value: &Expression<'_>| -> Option<u32> {
+                    match value.get_inner_expression() {
+                        Expression::NumericLiteral(_)
+                        | Expression::StringLiteral(_)
+                        | Expression::BooleanLiteral(_)
+                        | Expression::NullLiteral(_) => Some(0),
+                        Expression::UnaryExpression(u)
+                            if u.operator == oxc_syntax::operator::UnaryOperator::UnaryNegation
+                                && matches!(u.argument, Expression::NumericLiteral(_)) =>
+                        {
+                            Some(0)
+                        }
+                        Expression::ObjectExpression(o) if o.properties.is_empty() => Some(1),
+                        Expression::ArrayExpression(a) if a.elements.is_empty() => Some(2),
+                        _ => None,
+                    }
                 };
-                if let PropertyKey::StaticIdentifier(id) = &property.key
-                    && !property.r#static && !property.computed && property.decorators.is_empty()
-                    && id.name != "__proto__" && property.value.as_ref().is_none_or(literal)
+                let run_name = match &property.key {
+                    PropertyKey::StaticIdentifier(id) => Some(id.name.as_str()),
+                    PropertyKey::StringLiteral(s) => s.value.as_str().filter(|&name| {
+                        name != "-0" && !name.bytes().next().is_some_and(|b| b.is_ascii_digit())
+                    }),
+                    _ => None,
+                };
+                if let Some(field_name) = run_name
+                    && !property.r#static
+                    && !property.computed
+                    && property.decorators.is_empty()
+                    && field_name != "__proto__"
+                    && let Some(fresh) = match &property.value {
+                        Some(v) => run_kind(v),
+                        None => Some(0),
+                    }
                 {
-                    match &property.value {
-                        Some(value) => self.expr(value)?,
-                        None => self.op(Op::Undefined),
+                    match (&property.value, fresh) {
+                        (Some(value), 0) => self.expr(value)?,
+                        _ => self.op(Op::Undefined),
                     }
                     let value = self.temp()?;
                     self.reg_op(Op::Store, value);
-                    self.intrinsic("$fs_tier0_class_field_run", &[Arg::Register(constructor), Arg::Name(id.name.as_str()), Arg::Register(value)])?;
+                    self.intrinsic(
+                        "$fs_tier0_class_field_run",
+                        &[
+                            Arg::Register(constructor),
+                            Arg::Name(field_name),
+                            Arg::Register(value),
+                            Arg::Integer(fresh),
+                        ],
+                    )?;
                     class_stat(3);
                     for register in saved..self.next {
                         self.clear(register);

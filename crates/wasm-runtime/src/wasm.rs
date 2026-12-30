@@ -1091,6 +1091,11 @@ pub fn generate_module() -> WatModule {
         // Once an indexed property appears on an intrinsic array prototype,
         // holes take the general prototype-aware path for the instance lifetime.
         static mut fs_array_indexed_prototype_clean: i32 = 1;
+        // Weak tables to register with the collector, as (table, backing)
+        // pairs, and the number of used cells: negative while each table has
+        // to be published to the host at once (see fs_weak_announce).
+        static mut fs_weak_pending: WeakSlots = [];
+        static mut fs_weak_pending_count: i32 = -1;
         // The next weak collection's hash (see fs_weak_bind).
         static mut fs_weak_slot_count: i32 = 0;
         static fs_lookup_cache_enabled: i32 = 0;
@@ -1216,9 +1221,9 @@ pub fn generate_module() -> WatModule {
         // records the identity of the receiver's prototype and this epoch.
         // Every map on such a chain is watched (FS_MAP_WATCHED in its
         // identity), and adding or deleting a key of a watched map, or
-        // changing a watched object's prototype, starts a new epoch, which
-        // invalidates every such record. -1 disables the records for good
-        // (fs_watch_disable).
+        // changing the prototype of a watched object or Function, starts a
+        // new epoch, which invalidates every such record. -1 disables the
+        // records for good (fs_watch_disable).
         static mut fs_watch_epoch: i32 = 1;
         // In-place changes that fs_watch_epoch does not see: the value of a
         // PROPERTY_PINNED property, its accessor's functions, its replacement
@@ -14545,28 +14550,34 @@ pub fn generate_module() -> WatModule {
             return (first >= 48 && first <= 57) || first == 45 || first == 73 || first == 78;
         }
         // `view.length` when the read would reach %TypedArray%.prototype's
-        // original getter: no own `length`, an ordinary direct prototype
-        // without one, and that prototype's prototype holding the intrinsic
-        // accessor. Returns -1 otherwise (and for DataViews), so the caller
-        // performs the ordinary lookup.
+        // original getter: no own `length`, and one to three ordinary
+        // prototypes without one before the intrinsic accessor's holder (a
+        // Node Buffer has two). Returns -1 otherwise (and for DataViews), so
+        // the caller performs the ordinary lookup.
         fn fs_typedarray_intrinsic_length(object: Object, view: Uint8ArrayRecord) -> i32 {
             if view.length_tracking & 8 != 0 { return -1; }
-            // A clear key-filter bit proves that a map has no `length`.
-            let own: PropertyMap = object;
-            if fs_map_may_hold(own, data!("length")) { if !ref_test!(propertymap_peek(own, data!("length")), null) { return -1; } }
-            let prototype: anyref = object.own_prototype;
-            if !ref_test!(prototype, Object) { return -1; }
-            let direct: Object = prototype as Object;
-            if !ref_test!(direct.value, null) { return -1; }
-            let shared: anyref = direct.own_prototype;
-            if !ref_test!(shared, Object) { return -1; }
-            if !fs_typedarray_length_intact(shared as Object) { return -1; }
-            let direct_map: PropertyMap = direct;
-            if fs_map_may_hold(direct_map, data!("length")) { if !ref_test!(propertymap_peek(direct_map, data!("length")), null) { return -1; } }
-            let length: i32 = fs_typedarray_live_length(view);
-            if length < 0 { return 0; }
-            return length;
+            let current: Object = object;
+            let depth: i32 = 0;
+            while depth < 4 {
+                // A clear key-filter bit proves that a map has no `length`.
+                let map: PropertyMap = current;
+                if fs_map_may_hold(map, data!("length")) { if !ref_test!(propertymap_peek(map, data!("length")), null) { return -1; } }
+                let prototype: anyref = current.own_prototype;
+                if !ref_test!(prototype, Object) { return -1; }
+                current = prototype as Object;
+                if depth != 0 {
+                    if fs_typedarray_length_intact(current) {
+                        let length: i32 = fs_typedarray_live_length(view);
+                        if length < 0 { return 0; }
+                        return length;
+                    }
+                }
+                if !ref_test!(current.value, null) { return -1; }
+                depth += 1;
+            }
+            return -1;
         }
+
         // The typed-array length protector: 1 when `intrinsic` is the pinned
         // %TypedArray%.prototype and its `length` is still the pinned
         // accessor holding the pinned intrinsic getter: in a compact map, the
@@ -20499,30 +20510,214 @@ pub fn generate_module() -> WatModule {
         fn fs_node_host_tcp_ctl(op: i32, id: f64, data: anyref, offset: i32, length: i32) -> i32;
         #[import("offscript:node", "fs_call")]
         fn fs_node_host_fs_call(op: i32, meta: anyref, meta_offset: i32, meta_length: i32, data: anyref, data_offset: i32, data_length: i32) -> anyref;
-        static mut fs_node_ticks_pending: i32 = 0;
-        static mut fs_node_tick_drain: anyref = null;
-        // The drain-loop hook: runs the registered nextTick drain only while
-        // the guest reports pending ticks. True when any tick ran.
-        fn fs_node_tick_run() -> i32 {
-            if fs_node_ticks_pending == 0 { return 0; }
-            if ref_test!(fs_node_tick_drain, null) { return 0; }
-            // Ticks between immediates used to run under the timer's exception
-            // handler. Keep reporting their errors there instead of unwinding
-            // the HTTP driver. The JS drain leaves any later ticks pending.
-            if !ref_test!(fs_node_immediate, null) {
-                fs_microtask_run(fs_node_tick_drain);
-                return 1;
+        // process.nextTick's queue (src/node_compat/prelude_process.js): a
+        // record for each tick, with the AsyncLocalStorage frame current when
+        // it was queued. `count` is the number of arguments: up to two are in
+        // `a` and `b`; with more, `a` is the whole call's arguments.
+        struct FSNodeTick {
+            next: mut Nullable<FSNodeTick>,
+            callback: anyref,
+            frame: anyref,
+            a: anyref,
+            b: anyref,
+            count: i32,
+        }
+        static mut fs_node_tick_head: Nullable<FSNodeTick> = null;
+        static mut fs_node_tick_tail: Nullable<FSNodeTick> = null;
+        fn fs_node_tick_push(callback: anyref, count: i32, a: anyref, b: anyref) -> anyref {
+            let tick: FSNodeTick = FSNodeTick { next: null, callback: callback, frame: fs_node_async_frame, a: a, b: b, count: count };
+            let tail: Nullable<FSNodeTick> = fs_node_tick_tail;
+            if ref_test!(tail, null) { fs_node_tick_head = tick; }
+            else { (tail as FSNodeTick).next = tick; }
+            fs_node_tick_tail = tick;
+            return null;
+        }
+        // The same for a call with more than two arguments after its callback.
+        fn fs_node_tick_push_all(arguments: JSArgs) -> anyref {
+            return fs_node_tick_push(arguments[0], len!(arguments) - 1, arguments, null);
+        }
+        // Runs the queued ticks and those they queue. Each leaves the queue
+        // first, so that an exception leaves only the later ones.
+        fn fs_node_tick_run_queued() {
+            while !ref_test!(fs_node_tick_head, null) {
+                let tick: FSNodeTick = fs_node_tick_head as FSNodeTick;
+                let next: Nullable<FSNodeTick> = tick.next;
+                fs_node_tick_head = next;
+                if ref_test!(next, null) { fs_node_tick_tail = null; }
+                fs_node_async_frame = tick.frame;
+                let callback: anyref = tick.callback;
+                let count: i32 = tick.count;
+                if count == 0 {
+                    call_function(callback, null, create_arguments_0(), null);
+                } else if count == 1 {
+                    call_function(callback, null, create_arguments_1(tick.a), null);
+                } else if count == 2 {
+                    call_function(callback, null, create_arguments_2(tick.a, tick.b), null);
+                } else {
+                    let all: JSArgs = tick.a as JSArgs;
+                    if count == 3 {
+                        call_function(callback, null, create_arguments_3(all[1], all[2], all[3]), null);
+                    } else {
+                        let rest: JSArgs = [null; count];
+                        array_copy(JSArgs, JSArgs, rest, 0, all, 1, count);
+                        call_function(callback, null, rest, null);
+                    }
+                }
             }
-            return cast_ref_to_i32_bool(call_function(fs_node_tick_drain, null, create_arguments_0(), null));
         }
-        fn fs_node_set_tick_pending(flag: anyref) -> anyref {
-            fs_node_ticks_pending = cast_ref_to_i32_bool(flag);
+        // The drain-loop hook. True when any tick ran. The frame returns also
+        // when a callback throws.
+        fn fs_node_tick_run() -> i32 {
+            if ref_test!(fs_node_tick_head, null) { return 0; }
+            let frame: anyref = fs_node_async_frame;
+            let strict: i32 = global_strict_mode;
+            try {
+                fs_node_tick_run_queued();
+            } catch(JSException, error: anyref) {
+                global_strict_mode = strict;
+                fs_node_async_frame = frame;
+                // Ticks between immediates used to run under the timer's
+                // exception handler. Keep reporting their errors there instead
+                // of unwinding the HTTP driver. Later ticks stay queued.
+                if !ref_test!(fs_node_immediate, null) {
+                    fs_report_uncaught(error);
+                    return 1;
+                }
+                throw!(JSException, error);
+            }
+            global_strict_mode = strict;
+            fs_node_async_frame = frame;
+            return 1;
+        }
+
+        // EventEmitter fast paths (src/node_compat/prelude_events.js). An
+        // emitter's `_events` and `_eventsCount`, and the listeners in the
+        // table, are ordinary properties that any code can redefine. These
+        // functions therefore act only on plain data properties, in a table
+        // without a prototype, and check everything before their first write.
+        // Result 0 has changed nothing, and leaves the call to JavaScript.
+        fn fs_node_plain_slot(object: Object, key: i32) -> i32 {
+            let shape: Nullable<PropertyShape> = object.shape;
+            if ref_test!(shape, null) || !ref_test!(object.value, null) { return -1; }
+            if !ref_test!((shape as PropertyShape).attributes, null) { return -1; }
+            return fs_compact_slot(object, key);
+        }
+        // The property names used here. The prelude provides them, so that
+        // other runtimes do not carry their text. Without all of them no
+        // emitter qualifies.
+        static mut fs_node_events_key: i32 = 0;
+        static mut fs_node_events_count_key: i32 = 0;
+        static mut fs_node_listener_key: i32 = 0;
+        static mut fs_node_new_listener_key: i32 = 0;
+        static mut fs_node_remove_listener_key: i32 = 0;
+        fn fs_node_events_names(events: anyref, count: anyref, listener: anyref, added: anyref, removed: anyref) -> anyref {
+            fs_node_events_count_key = fs_node_event_key(count);
+            fs_node_listener_key = fs_node_event_key(listener);
+            fs_node_new_listener_key = fs_node_event_key(added);
+            fs_node_remove_listener_key = fs_node_event_key(removed);
+            if fs_node_events_count_key > 0 && fs_node_listener_key > 0
+                && fs_node_new_listener_key > 0 && fs_node_remove_listener_key > 0 {
+                fs_node_events_key = fs_node_event_key(events);
+            }
             return null;
         }
-        fn fs_node_register_tick_drain(drain: anyref) -> anyref {
-            fs_node_tick_drain = drain;
-            return null;
+        // The emitter's table, or null.
+        fn fs_node_event_table(emitter: Object) -> Nullable<Object> {
+            let at: i32 = fs_node_plain_slot(emitter, fs_node_events_key);
+            if at < 0 { return null; }
+            let values: PropertyValuesArray = emitter.values;
+            let table: anyref = values[at];
+            if !ref_test!(table, Object) { return null; }
+            let events: Object = table as Object;
+            if !ref_test!(events.value, null) || ref_test!(events.shape, null) { return null; }
+            if !ref_test!((events.shape as PropertyShape).attributes, null) { return null; }
+            if !is_null(events.own_prototype) { return null; }
+            return events;
         }
+        fn fs_node_event_key(event: anyref) -> i32 {
+            if ref_test!(event, StaticString) { return get_data_offset_static_str(event as StaticString); }
+            if ref_test!(event, String) { return get_data_offset_str(event as String); }
+            return 0;
+        }
+        // on(event, listener) for an event that has no listener.
+        fn fs_node_events_add(target: anyref, event: anyref, listener: anyref) -> i32 {
+            if !ref_test!(listener, Function) || !ref_test!(target, Object) { return 0; }
+            let emitter: Object = target as Object;
+            let found: Nullable<Object> = fs_node_event_table(emitter);
+            if ref_test!(found, null) { return 0; }
+            let events: Object = found as Object;
+            let at: i32 = fs_node_plain_slot(emitter, fs_node_events_count_key);
+            if at < 0 { return 0; }
+            let values: PropertyValuesArray = emitter.values;
+            let count: anyref = values[at];
+            if !fs_is_small_integer(count) { return 0; }
+            let key: i32 = fs_node_event_key(event);
+            if key <= 0 { return 0; }
+            if fs_compact_slot(events, fs_node_new_listener_key) >= 0 || fs_compact_slot(events, key) >= 0 { return 0; }
+            if !fs_append_enumerated(events, events.shape as PropertyShape, key, listener) { return 0; }
+            // `_events` could be the emitter itself, whose values just moved.
+            values = emitter.values;
+            values[at] = new_number((fs_small_integer_value(count) + 1) as f64);
+            return 1;
+        }
+        // Whether `once` made `callable` for `listener`: 1, or 0 when its
+        // `listener` is another value, and -1 when reading that is not a
+        // plain own property read.
+        fn fs_node_wraps_listener(callable: Function, listener: Function) -> i32 {
+            let properties: anyref = callable.properties;
+            if !ref_test!(properties, PropertyMap) { return -1; }
+            let map: PropertyMap = properties as PropertyMap;
+            let value: anyref = null;
+            if ref_test!(map.shape, null) {
+                let property: Nullable<Property> = propertymap_get(map, fs_node_listener_key);
+                if ref_test!(property, null) { return -1; }
+                value = (property as Property).value;
+            } else {
+                let slot: i32 = fs_compact_slot(map, fs_node_listener_key);
+                if slot < 0 { return -1; }
+                let values: PropertyValuesArray = map.values;
+                value = values[slot];
+            }
+            if ref_test!(value, AccessorMethod) { return -1; }
+            if !ref_test!(value, Function) { return 0; }
+            return (value as Function) == listener;
+        }
+        // removeListener(event, listener) unless the event has several
+        // listeners or something listens for 'removeListener'.
+        fn fs_node_events_remove(target: anyref, event: anyref, listener: anyref) -> i32 {
+            if !ref_test!(listener, Function) || !ref_test!(target, Object) { return 0; }
+            let emitter: Object = target as Object;
+            let found: Nullable<Object> = fs_node_event_table(emitter);
+            if ref_test!(found, null) { return 0; }
+            let events: Object = found as Object;
+            let key: i32 = fs_node_event_key(event);
+            if key <= 0 { return 0; }
+            let slot: i32 = fs_compact_slot(events, key);
+            if slot < 0 { return 1; }
+            let listeners: PropertyValuesArray = events.values;
+            let current: anyref = listeners[slot];
+            if !ref_test!(current, Function) { return 0; }
+            if (current as Function) != (listener as Function) {
+                let wraps: i32 = fs_node_wraps_listener(current as Function, listener as Function);
+                if wraps < 0 { return 0; }
+                if wraps == 0 { return 1; }
+            }
+            if fs_compact_slot(events, fs_node_remove_listener_key) >= 0 { return 0; }
+            let at: i32 = fs_node_plain_slot(emitter, fs_node_events_count_key);
+            if at < 0 { return 0; }
+            let values: PropertyValuesArray = emitter.values;
+            let count: anyref = values[at];
+            if !fs_is_small_integer(count) { return 0; }
+            let left: i32 = fs_small_integer_value(count) - 1;
+            values[at] = new_number(left as f64);
+            if left == 0 {
+                values[fs_node_plain_slot(emitter, fs_node_events_key)] = fs_new_object(2 as i31ref, null);
+            } else {
+                propertymap_delete(events, key);
+            }
+            return 1;
+        }
+
         // The continuation of a setImmediate batch, or null. It is taken before
         // it runs, so a callback that throws or drains cannot repeat it.
         static mut fs_node_immediate: anyref = null;
@@ -26543,15 +26738,12 @@ pub fn generate_module() -> WatModule {
             let data: anyref = fs_string_flat(str);
             let base: i32 = str.info & FS_STRING_START;
             if ref_test!(data, StringBytes) {
-                let bytes: StringBytes = data as StringBytes;
-                while i < size {
-                    let c: i32 = bytes[base + i];
-                    if c < cutoff {
-                        if ((words[c >> 5] >> (c & 31)) & 1) != 0 { return i; }
-                    }
-                    i += 1;
-                }
-                return -1;
+                let mask32: i64 = 4294967295;
+                let low: i64 = ((words[1] as i64) << (32 as i64)) | ((words[0] as i64) & mask32);
+                let high: i64 = ((words[3] as i64) << (32 as i64)) | ((words[2] as i64) & mask32);
+                let found: i32 = fs_bytes_index_of_set(data as StringBytes, low, high, base + start, base + size);
+                if found < 0 { return -1; }
+                return found - base;
             }
             let chars: StringChars = data as StringChars;
             while i < size {
@@ -26838,8 +27030,11 @@ pub fn generate_module() -> WatModule {
         // A matcher is a pure function of its compiled program (the engine
         // never reuses an identifier), operation and input. Cache only offset
         // vectors or failures, never a guest-visible array, replacement or
-        // lastIndex. Restrict this to start=0 and compact byte strings; a
-        // view on a large buffer must not pin the buffer across requests.
+        // lastIndex. Restrict this to start=0 and compact byte strings of at
+        // most FS_RX_RECENT_UNITS, long enough for a file's path or a URL; a
+        // view on a large buffer must not pin the buffer across requests. The
+        // 256 entries hold at most 128 KiB of text.
+        static FS_RX_RECENT_UNITS: i32 = 256;
         static mut fs_rx_recent_text: anyref = null;
         static mut fs_rx_recent_id: anyref = null;
         static mut fs_rx_recent_result: anyref = null;
@@ -26918,7 +27113,7 @@ pub fn generate_module() -> WatModule {
             if is_str { text_len = (text as String).length; }
             else if ref_test!(text, StaticString) { text_len = (text as StaticString).length; }
             else { return -1; }
-            if text_len > 64 { return -2; }
+            if text_len > FS_RX_RECENT_UNITS { return -2; }
             let id_lo: i32 = id as i32;
             let h: i32 = (id_lo ^ (id_lo >> 10)) * 73 + text_len * 17 + mode * 29;
             let slot0: i32 = ((h ^ (h >> 7)) & 127) << 1;
@@ -26943,13 +27138,13 @@ pub fn generate_module() -> WatModule {
             if ref_test!(text, String) {
                 let input: String = text as String;
                 text_len = input.length;
-                if text_len > 64 || !ref_test!(input.data, StringBytes) { return; }
+                if text_len > FS_RX_RECENT_UNITS || !ref_test!(input.data, StringBytes) { return; }
                 let bytes: StringBytes = input.data as StringBytes;
-                if len!(bytes) > 128 { return; }
+                if len!(bytes) > 2 * FS_RX_RECENT_UNITS { return; }
             } else if ref_test!(text, StaticString) {
                 let lit: StaticString = text as StaticString;
                 text_len = lit.length;
-                if text_len > 64 || (fs_unit_data_start != 0 && lit.offset >= fs_unit_data_start) { return; }
+                if text_len > FS_RX_RECENT_UNITS || (fs_unit_data_start != 0 && lit.offset >= fs_unit_data_start) { return; }
             } else {
                 return;
             }
@@ -29425,22 +29620,12 @@ pub fn generate_module() -> WatModule {
             return -1;
         }
 
-        // High-frequency ASCII separators/letters in HTML, JSON, URLs, and JS:
-        // `' '`, `'"'`, `'-'`, `'/'`, `'<'`, `'_'`, `'a'`, `'e'`, `'i'`, `'n'`,
-        // `'o'`, `'r'`, `'s'`, `'t'`. When `first` is frequent and `second` is
-        // not, anchoring the bulk memchr scan on `second` skips far more bytes.
-        fn fs_is_freq_byte(c: i32) -> i32 {
-            if c >= 32 && c < 64 { return (268476421 & (1 << (c - 32))) != 0; }
-            if c >= 95 && c < 127 { return (3769413 & (1 << (c - 95))) != 0; }
-            return 0;
-        }
-
         // As fs_text_scan, for two adjacent units; `last + 1` is within the
-        // text. A long range skips to the next anchor byte with the bulk search.
-        // The 16 units from there are then read here, so a frequent byte does
-        // not restart the search at each of its occurrences.
-        // Check two starts per step on the first-anchor path. Their shared unit
-        // rules out both starts when it matches neither part of the needle.
+        // text. A long range of wide units skips to the next first unit with
+        // the bulk search. The 16 units from there are then read here, so a
+        // frequent unit does not restart the search at each occurrence. This
+        // checks two starts per step: their shared unit rules out both when it
+        // matches neither part of the needle.
         // Only check starts within the search range, including on slices.
         fn fs_text_scan_pair(text: anyref, first: i32, second: i32, start: i32, last: i32) -> i32 {
             if ref_test!(text, StaticString) {
@@ -29455,49 +29640,9 @@ pub fn generate_module() -> WatModule {
             let stop: i32 = 0;
             if ref_test!(data, StringBytes) {
                 if (first | second) >= 256 { return -1; }
-                let bytes: StringBytes = data as StringBytes;
-                if first != second && fs_is_freq_byte(first) != 0 && fs_is_freq_byte(second) == 0 {
-                    let cur: i32 = at + 1;
-                    let limit: i32 = end + 1;
-                    while cur < limit {
-                        if limit - cur > 16 {
-                            cur = fs_units_index_of_u8(bytes, second, cur, limit);
-                            if cur < 0 { return -1; }
-                            if bytes[cur - 1] == first { return cur - 1 - from; }
-                            cur += 1;
-                        }
-                        stop = cur + 16;
-                        if stop > limit { stop = limit; }
-                        while cur < stop {
-                            if bytes[cur] == second {
-                                if bytes[cur - 1] == first { return cur - 1 - from; }
-                            }
-                            cur += 1;
-                        }
-                    }
-                    return -1;
-                }
-                while at < end {
-                    if end - at > 16 {
-                        at = fs_units_index_of_u8(bytes, first, at, end);
-                        if at < 0 { return -1; }
-                    }
-                    stop = at + 16;
-                    if stop > end { stop = end; }
-                    while at < stop {
-                        let middle: i32 = bytes[at + 1];
-                        if middle == second {
-                            if bytes[at] == first { return at - from; }
-                        }
-                        if middle == first {
-                            if at + 1 < end {
-                                if bytes[at + 2] == second { return at + 1 - from; }
-                            }
-                        }
-                        at += 2;
-                    }
-                }
-                return -1;
+                let found: i32 = fs_bytes_index_of_pair(data as StringBytes, first, second, at, end);
+                if found < 0 { return -1; }
+                return found - from;
             }
             let chars: StringChars = data as StringChars;
             while at < end {
@@ -29582,6 +29727,70 @@ pub fn generate_module() -> WatModule {
                 i += 1;
             }
             return -1;
+        }
+
+        // Scans of one-byte units that Wasmtime vectorizes where they are
+        // called (docs/text-scans.md), again found by name and signature. They
+        // too must keep exactly this meaning.
+
+        // The first index in [max(start, 0), min(end, length - 1)) of a unit
+        // `first` followed by `second`, or -1. Only their low 8 bits count.
+        fn fs_bytes_index_of_pair(units: StringBytes, first: i32, second: i32, start: i32, end: i32) -> i32 {
+            let last: i32 = len!(units) - 1;
+            let i: i32 = start;
+            let stop: i32 = end;
+            if i < 0 { i = 0; }
+            if stop > last { stop = last; }
+            while i < stop {
+                if units[i] == (first & 255) {
+                    if units[i + 1] == (second & 255) { return i; }
+                }
+                i += 1;
+            }
+            return -1;
+        }
+
+        // The first index in [max(start, 0), min(end, length)) of a unit in a
+        // set of units below 128, or -1. Bit `u` of `low` stands for unit `u`,
+        // and bit `u` of `high` for unit `64 + u`.
+        fn fs_bytes_index_of_set(units: StringBytes, low: i64, high: i64, start: i32, end: i32) -> i32 {
+            let length: i32 = len!(units);
+            let i: i32 = start;
+            let stop: i32 = end;
+            if i < 0 { i = 0; }
+            if stop > length { stop = length; }
+            while i < stop {
+                let unit: i32 = units[i];
+                if unit < 128 {
+                    let half: i64 = low;
+                    if unit >= 64 { half = high; }
+                    if ((half >> (unit as i64)) & (1 as i64)) != (0 as i64) { return i; }
+                }
+                i += 1;
+            }
+            return -1;
+        }
+
+        // Copies from[start..end], where start <= end, to `to` from `at` on,
+        // up to the first unit in the set, and returns that unit's index or
+        // `end`. Units of `to` after the copied ones may change as well: it
+        // must have room for `end - start + 16` from `at` on, or this traps.
+        fn fs_bytes_copy_until_set(to: StringBytes, at: i32, from: StringBytes, start: i32, end: i32, low: i64, high: i64) -> i32 {
+            let i: i32 = start;
+            let out: i32 = at;
+            let room: i32 = to[at + (end - start) + 15];
+            while i < end {
+                let unit: i32 = from[i];
+                if unit < 128 {
+                    let half: i64 = low;
+                    if unit >= 64 { half = high; }
+                    if ((half >> (unit as i64)) & (1 as i64)) != (0 as i64) { return i; }
+                }
+                to[out] = unit;
+                out += 1;
+                i += 1;
+            }
+            return end;
         }
 
         // The Unicode 17 case tables' lookups. These bodies are stubs; the
@@ -33486,14 +33695,11 @@ pub fn generate_module() -> WatModule {
             return length;
         }
 
+        // The first unit in [from, end) that JSON escapes: 0 to 31, `"` or `\\`.
         fn fs_json_scan_bytes(bytes: StringBytes, from: i32, end: i32) -> i32 {
-            let i: i32 = from;
-            while i < end {
-                let code: i32 = bytes[i];
-                if code < 32 || code == 34 || code == 92 { return i; }
-                i += 1;
-            }
-            return end;
+            let found: i32 = fs_bytes_index_of_set(bytes, 21474836479 as i64, 268435456 as i64, from, end);
+            if found < 0 { return end; }
+            return found;
         }
 
         // Whether JSON.stringify can quote `text` without escaping a unit.
@@ -34866,111 +35072,63 @@ pub fn generate_module() -> WatModule {
             let i: i32 = from;
             if ref_test!(data, StringBytes) {
                 let bytes: StringBytes = data as StringBytes;
-                if count > fs_json_out_capacity - fs_json_out_length - 2 {
-                    if count > 2147483645 { fs_generated_string_limit(); }
-                    fs_json_reserve(count + 2, 0);
-                }
                 if (text.info & FS_STRING_ASCII) == 0 { fs_json_out_ascii = 0; }
-                let length: i32 = fs_json_out_length;
-                if count < 8 && !fs_json_out_wide {
-                    let short_out: StringBytes = fs_json_out_bytes;
-                    short_out[length] = 34;
-                    while i < end {
-                        let scode: i32 = bytes[i];
-                        if scode < 32 || scode == 34 || scode == 92 { break; }
-                        short_out[length + 1 + (i - from)] = scode;
-                        i += 1;
-                    }
-                    if i == end {
-                        short_out[length + 1 + count] = 34;
-                        fs_json_out_length = length + 2 + count;
-                        return;
-                    }
-                    fs_json_out_length = length + 1 + (i - from);
-                } else {
-                    if count >= 8 {
-                        i = fs_json_scan_bytes(bytes, from, end);
-                    } else {
-                        while i < end {
-                            let code: i32 = bytes[i];
-                            if code < 32 || code == 34 || code == 92 { break; }
-                            i += 1;
+                if !fs_json_out_wide {
+                    // Both quotes, one escape of up to six units and the 16
+                    // that fs_bytes_copy_until_set needs after the rest.
+                    if count > 2147483623 { fs_generated_string_limit(); }
+                    if count + 24 > fs_json_out_capacity - fs_json_out_length { fs_json_reserve(count + 24, 0); }
+                    let out: StringBytes = fs_json_out_bytes;
+                    let to: i32 = fs_json_out_length + 1;
+                    out[to - 1] = 34;
+                    while 1 {
+                        let next: i32 = fs_bytes_copy_until_set(out, to, bytes, i, end, 21474836479 as i64, 268435456 as i64);
+                        to += next - i;
+                        if next == end { break; }
+                        i = next + 1;
+                        if end - i + 23 > fs_json_out_capacity - to {
+                            fs_json_out_length = to;
+                            fs_json_reserve(end - i + 23, 0);
+                            out = fs_json_out_bytes;
                         }
-                    }
-                    let plain: i32 = i - from;
-                    if fs_json_out_wide {
-                        let out_chars: StringChars = fs_json_out_chars;
-                        out_chars[length] = 34;
-                        let k: i32 = 0;
-                        while k < plain { out_chars[length + 1 + k] = bytes[from + k]; k += 1; }
-                        if i == end {
-                            out_chars[length + 1 + plain] = 34;
-                            fs_json_out_length = length + 2 + plain;
-                            return;
-                        }
-                    } else {
-                        let out_bytes: StringBytes = fs_json_out_bytes;
-                        out_bytes[length] = 34;
-                        if plain < 4 {
-                            if plain >= 1 {
-                                out_bytes[length + 1] = bytes[from];
-                                if plain >= 2 {
-                                    out_bytes[length + 2] = bytes[from + 1];
-                                    if plain == 3 { out_bytes[length + 3] = bytes[from + 2]; }
-                                }
-                            }
+                        let code: i32 = bytes[next];
+                        if code >= 32 {
+                            out[to] = 92;
+                            out[to + 1] = code;
+                            to += 2;
                         } else {
-                            array_copy(StringBytes, StringBytes, out_bytes, length + 1, bytes, from, plain);
-                        }
-                        if i == end {
-                            out_bytes[length + 1 + plain] = 34;
-                            fs_json_out_length = length + 2 + plain;
-                            return;
+                            fs_json_out_length = to;
+                            fs_json_put_escape(code);
+                            to = fs_json_out_length;
                         }
                     }
-                    fs_json_out_length = length + 1 + plain;
+                    out[to] = 34;
+                    fs_json_out_length = to + 1;
+                    return;
                 }
+                if count > 2147483645 { fs_generated_string_limit(); }
+                if count + 2 > fs_json_out_capacity - fs_json_out_length { fs_json_reserve(count + 2, 0); }
+                let wide: StringChars = fs_json_out_chars;
+                let put: i32 = fs_json_out_length + 1;
+                wide[put - 1] = 34;
                 while i < end {
-                    fs_json_put_escape(bytes[i]);
+                    let code: i32 = bytes[i];
                     i += 1;
-                    if i >= end { break; }
-                    let run_start: i32 = i;
-                    if end - run_start >= 8 {
-                        i = fs_json_scan_bytes(bytes, run_start, end);
+                    if code < 32 || code == 34 || code == 92 {
+                        fs_json_out_length = put;
+                        fs_json_put_escape(code);
+                        put = fs_json_out_length;
+                        if end - i + 1 > fs_json_out_capacity - put {
+                            fs_json_reserve(end - i + 1, 0);
+                        }
+                        wide = fs_json_out_chars;
                     } else {
-                        while i < end {
-                            let c: i32 = bytes[i];
-                            if c < 32 || c == 34 || c == 92 { break; }
-                            i += 1;
-                        }
-                    }
-                    let span: i32 = i - run_start;
-                    if span > 0 {
-                        let rem_need: i32 = end - run_start + 2;
-                        if rem_need > fs_json_out_capacity - fs_json_out_length {
-                            fs_json_reserve(rem_need, 0);
-                        }
-                        let out_pos: i32 = fs_json_out_length;
-                        if fs_json_out_wide {
-                            let out_c: StringChars = fs_json_out_chars;
-                            let kw: i32 = 0;
-                            while kw < span { out_c[out_pos + kw] = bytes[run_start + kw]; kw += 1; }
-                        } else {
-                            let out_b: StringBytes = fs_json_out_bytes;
-                            if span < 4 {
-                                out_b[out_pos] = bytes[run_start];
-                                if span >= 2 {
-                                    out_b[out_pos + 1] = bytes[run_start + 1];
-                                    if span == 3 { out_b[out_pos + 2] = bytes[run_start + 2]; }
-                                }
-                            } else {
-                                array_copy(StringBytes, StringBytes, out_b, out_pos, bytes, run_start, span);
-                            }
-                        }
-                        fs_json_out_length = out_pos + span;
+                        wide[put] = code;
+                        put += 1;
                     }
                 }
-                fs_json_put(34);
+                wide[put] = 34;
+                fs_json_out_length = put + 1;
                 return;
             }
             let chars: StringChars = data as StringChars;
@@ -41821,6 +41979,25 @@ pub fn generate_module() -> WatModule {
             slots[index * 2 + 1] = value;
         }
 
+        // Tell the collector that the backing's pairs are weak. Until it knows
+        // they are strong, so a host that collects them first (the count is
+        // not negative) may learn of many tables at once, before it traces.
+        fn fs_weak_announce(table: WeakTable, backing: WeakSlots, collection: WeakCollection) {
+            let count: i32 = fs_weak_pending_count;
+            if count >= 0 {
+                if len!(fs_weak_pending) == 0 { fs_weak_pending = [null; 128]; }
+                let pending: WeakSlots = fs_weak_pending;
+                if count < len!(pending) {
+                    pending[count] = table;
+                    pending[count + 1] = backing;
+                    fs_weak_pending_count = count + 2;
+                    return;
+                }
+            }
+            // Also empties fs_weak_pending.
+            fs_weak_publish(table, backing, collection, fs_empty_weak_slots);
+        }
+
         fn fs_weak_resize(table: WeakTable, capacity: i32, collection: WeakCollection) {
             let grown: WeakSlots = [null; capacity * 2];
             let old: WeakSlots = table.slots;
@@ -41832,7 +42009,7 @@ pub fn generate_module() -> WatModule {
                 }
                 index += 1;
             }
-            fs_weak_publish(table, grown, collection, fs_empty_weak_slots);
+            fs_weak_announce(table, grown, collection);
             table.slots = grown;
         }
 
@@ -44939,16 +45116,21 @@ pub fn generate_module() -> WatModule {
                 current = watched.own_prototype;
                 level += 1;
             }
-            let shape_word: i32 = memory::<i32>[site + 8];
+            // Nothing reads the hint of a chain without a holder.
+            fs_chain_record(memory::<i32>[site + 8], first, name, mode, memory::<i32>[site + 4]);
+            return first;
+        }
+
+        // Writes a record of the chain cache and returns its address.
+        fn fs_chain_record(shape_word: i32, first: i32, name: i32, mode: i32, hint: i32) -> i32 {
             let entry: i32 = fs_chain_entry(shape_word, first, name);
             memory::<i32>[entry] = shape_word;
             memory::<i32>[entry + 4] = first;
             memory::<i32>[entry + 8] = name;
             memory::<i32>[entry + 12] = fs_watch_epoch;
             memory::<i32>[entry + 16] = mode;
-            if mode < 512 { memory::<i32>[entry + 20] = memory::<i32>[site + 4]; }
-            else { memory::<i32>[entry + 20] = 0; }
-            return first;
+            memory::<i32>[entry + 20] = hint;
+            return entry;
         }
 
         // The chain cache's entry for a receiver shape word (shape id + 1),
@@ -44983,6 +45165,130 @@ pub fn generate_module() -> WatModule {
             if mode == 257 { memory::<i32>[site + 20] = 1; memory::<i32>[site + 16] = 0; }
             else { memory::<i32>[site + 20] = mode; }
             return mode;
+        }
+
+        // The chain cache for receivers that no site's cell can describe:
+        // Functions, Arrays, primitives, typed arrays, dictionaries. Such a
+        // record starts at the first prototype, under FS_CHAIN_PAST in place
+        // of a receiver's shape word, and says nothing about the receiver.
+        // Its levels may also be Functions (Function.prototype, or the parent
+        // of a class) and prototypes with an internal value. The watch epoch
+        // covers their maps and links as it does those of plain Objects.
+        static FS_CHAIN_PAST: i32 = -64;
+
+        // The map that holds every own property of `level` that a read of
+        // `name` can find there, or null if a read may do more than look.
+        fn fs_chain_past_level(level: anyref, name: i32) -> Nullable<PropertyMap> {
+            if ref_test!(level, Object) {
+                let object: Object = level as Object;
+                let inner: anyref = object.value;
+                if !ref_test!(inner, null) && !fs_plain_object_value(inner) {
+                    // A String's units and `length`, and the canonical numeric
+                    // names of a typed array, are not in its map.
+                    if ref_test!(inner, ProxyRecord) || name == data!("length") || fs_typedarray_name_may_be_index(name) { return null; }
+                }
+                return object;
+            }
+            if ref_test!(level, Function) {
+                let function: Function = level as Function;
+                let properties: anyref = function.properties;
+                if ref_test!(function.home_object, ProxyRecord) || (function.builtin & 96) == 64 { return null; }
+                if ref_test!(properties, PropertyMap) { return properties as PropertyMap; }
+            }
+            return null;
+        }
+
+        fn fs_chain_past_next(level: anyref) -> anyref {
+            if ref_test!(level, Object) { return (level as Object).own_prototype; }
+            return (level as Function).own_prototype;
+        }
+
+        // Records the chain for `name` from `first` on, and watches it.
+        // Returns the record's address in the chain cache, or 0.
+        fn fs_chain_past_fill(first: anyref, name: i32) -> i32 {
+            let current: anyref = first;
+            let depth: i32 = 0;
+            let mode: i32 = 0;
+            let hint: i32 = 0;
+            let id: i32 = 0;
+            while mode == 0 {
+                if is_null_or_undefined(current) {
+                    mode = 512 + depth;
+                } else {
+                    let level: Nullable<PropertyMap> = fs_chain_past_level(current, name);
+                    if ref_test!(level, null) || depth == 64 { return 0; }
+                    let map: PropertyMap = level as PropertyMap;
+                    let number: i32 = fs_watch_map(map);
+                    if number == 0 { return 0; }
+                    if depth == 0 { id = number; }
+                    depth += 1;
+                    hint = fs_map_index(map, name);
+                    if hint >= 0 { mode = 256 + depth; }
+                    else { current = fs_chain_past_next(current); }
+                }
+            }
+            return fs_chain_record(FS_CHAIN_PAST, id, name, mode, hint);
+        }
+
+        // The slot or entry of `name` in `map`, or -1.
+        fn fs_map_index(map: PropertyMap, name: i32) -> i32 {
+            if !ref_test!(map.shape, null) { return fs_compact_slot(map, name); }
+            return fs_dictionary_index(map, name);
+        }
+
+        // An inherited read of `name` through such a record, if `target`
+        // provably lacks it and the holder has a data property;
+        // fs_inherited_miss otherwise.
+        fn fs_read_past_own(target: anyref, name: i32) -> anyref {
+            if !fs_lookup_cache_enabled || fs_watch_epoch <= 0 || name <= 0 { return fs_inherited_miss; }
+            let level: anyref = null;
+            let own: Nullable<PropertyMap> = fs_chain_past_level(target, name);
+            if !ref_test!(own, null) {
+                level = fs_chain_past_next(target);
+            } else if ref_test!(target, Function) {
+                let function: Function = target as Function;
+                // Without a map, a Function has only its lazy metadata.
+                if ref_test!(function.home_object, ProxyRecord) || ref_test!(function.properties, PropertyMap)
+                    || name == data!("name") || name == data!("length") || name == data!("prototype")
+                    || name == data!("caller") || name == data!("arguments") {
+                    return fs_inherited_miss;
+                }
+                level = function.own_prototype;
+            } else {
+                // Elements, units and `length` are not in a map.
+                if name == data!("length") || !fs_name_not_array_index(name) { return fs_inherited_miss; }
+                if ref_test!(target, Array) {
+                    own = (target as Array).properties;
+                    level = (target as Array).own_prototype;
+                } else if ref_test!(target, String) || ref_test!(target, StaticString) {
+                    level = global_string_prototype;
+                } else if ref_test!(target, Number) {
+                    level = global_number_prototype;
+                }
+            }
+            if !ref_test!(own, null) {
+                if fs_map_index(own as PropertyMap, name) >= 0 { return fs_inherited_miss; }
+            }
+            own = fs_chain_past_level(level, name);
+            if ref_test!(own, null) { return fs_inherited_miss; }
+            let identity: i32 = (own as PropertyMap).identity;
+            let id: i32 = identity & FS_MAP_ID_MASK;
+            let entry: i32 = fs_chain_entry(FS_CHAIN_PAST, id, name);
+            if (identity & FS_MAP_WATCHED) == 0 || memory::<i32>[entry] != FS_CHAIN_PAST || memory::<i32>[entry + 4] != id
+                || memory::<i32>[entry + 8] != name || memory::<i32>[entry + 12] != fs_watch_epoch {
+                entry = fs_chain_past_fill(level, name);
+                if entry == 0 { return fs_inherited_miss; }
+            }
+            let mode: i32 = memory::<i32>[entry + 16];
+            if mode >= 512 { return null; }
+            while mode > 257 {
+                level = fs_chain_past_next(level);
+                mode -= 1;
+            }
+            own = fs_chain_past_level(level, name);
+            if ref_test!(own, null) { return fs_inherited_miss; }
+            // The record's hint is where a site's cell has it.
+            return fs_read_map_hint_at(own as PropertyMap, name, entry + 16);
         }
 
         // A receiver of a shape the site did not record (a polymorphic
@@ -45676,22 +45982,7 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(holder, Object) { return fs_inherited_miss; }
             let object: Object = holder as Object;
             if ref_test!(object.value, ProxyRecord) { return fs_inherited_miss; }
-            let held: PropertyMap = object;
-            let hint: i32 = memory::<i32>[site + 4];
-            if hint >= held.size { return fs_inherited_miss; }
-            let held_shape: Nullable<PropertyShape> = held.shape;
-            if !ref_test!(held_shape, null) {
-                let keys: I32Array = (held_shape as PropertyShape).keys;
-                if keys[hint] != name { return fs_inherited_miss; }
-                let values: PropertyValuesArray = held.values;
-                if (fs_shape_flags(held_shape as PropertyShape, hint) & 24) != 0 { return fs_inherited_miss; }
-                return values[hint];
-            }
-            let entries: PropertyEntriesArray = held.entries;
-            let property: Property = fs_live_entry(entries[hint]);
-            if property.key != name { return fs_inherited_miss; }
-            if (property.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) != 0 { return fs_inherited_miss; }
-            return property.value;
+            return fs_read_map_hint_at(object, name, site);
         }
 
         // An Array's or primitive string's inherited property through the
@@ -46050,6 +46341,11 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_read_named_property_slow(target: anyref, name: i32) -> anyref {
+            // Sites come here for good once their cell cannot say what they
+            // read, so most of these reads repeat.
+            let past: anyref = fs_read_past_own(target, name);
+            if !ref_test!(past, Number) { return past; }
+            if !((past as Number) == fs_inherited_miss) { return past; }
             // Ordinary Objects are the common receivers: no Proxy dispatch or
             // primitive checks are needed before the walk's own lookup.
             if ref_test!(target, Object) {
@@ -52549,7 +52845,11 @@ pub fn generate_module() -> WatModule {
             } else if ref_test!(target, Function) {
                 let properties: anyref = (target as Function).properties;
                 if ref_test!(properties, PropertyMap) {
-                    if ((properties as PropertyMap).identity & FS_MAP_WATCHED) != 0 { fs_pin_bump_map(properties as PropertyMap); }
+                    if ((properties as PropertyMap).identity & FS_MAP_WATCHED) != 0 {
+                        fs_pin_bump_map(properties as PropertyMap);
+                        // Such a Function can be on a chain (fs_chain_past).
+                        fs_watch_bump();
+                    }
                 }
                 return (target as Function).own_prototype = prototype;
             } else if ref_test!(target, Promise) {
@@ -57707,7 +58007,7 @@ pub fn generate_module() -> WatModule {
             let in_order: i32 = 1;
             let step: i32 = 0;
             while step < count {
-                let slot: i32 = fs_compact_slot(object, keys[step]);
+                let slot: i32 = fs_compact_slot(object, keys[step] & 536870911);
                 slots[step] = slot;
                 if slot != initial_count + step { in_order = 0; }
                 step += 1;
@@ -57885,6 +58185,19 @@ pub fn generate_module() -> WatModule {
             final_shape: mut Nullable<PropertyShape>,
             slots: mut Nullable<I32Array>,
             state: mut i32,
+            has_fresh: mut i32,
+        }
+
+        fn fs_field_define_materialize(raw_key: i32, template: anyref) -> anyref {
+            if (raw_key & 1073741824) != 0 {
+                return fs_new_object(template, null);
+            }
+            if (raw_key & 536870912) != 0 {
+                let arr: Array = create_empty_array();
+                arr.own_prototype = template;
+                return arr;
+            }
+            return template;
         }
 
         fn fs_field_define_run_new(key: i32, value: anyref) -> FieldDefineRun {
@@ -57892,7 +58205,9 @@ pub fn generate_module() -> WatModule {
             keys[0] = key;
             let values: PropertyValuesArray = [null; 1];
             values[0] = value;
-            return FieldDefineRun { keys: keys, values: values, initial: null, final_shape: null, slots: null, state: 0 };
+            let fresh: i32 = 0;
+            if (key & 1610612736) != 0 { fresh = 1; }
+            return FieldDefineRun { keys: keys, values: values, initial: null, final_shape: null, slots: null, state: 0, has_fresh: fresh };
         }
 
         // One more field at the end of the run (once, at class definition).
@@ -57908,6 +58223,7 @@ pub fn generate_module() -> WatModule {
             values[count] = value;
             run.keys = keys;
             run.values = values;
+            if (key & 1610612736) != 0 { run.has_fresh = 1; }
         }
 
         // After the run's definitions made `target`'s shape from `initial`:
@@ -57923,7 +58239,7 @@ pub fn generate_module() -> WatModule {
             let added: i32 = 0;
             let step: i32 = 0;
             while step < count {
-                let slot: i32 = fs_compact_slot(object, keys[step]);
+                let slot: i32 = fs_compact_slot(object, keys[step] & 536870911);
                 if slot < 0 { return 0; }
                 if slot >= initial_count { added += 1; }
                 step += 1;
@@ -57953,12 +58269,24 @@ pub fn generate_module() -> WatModule {
                     let object: Object = target as Object;
                     let size: i32 = object.size;
                     let final_count: i32 = (run.final_shape as PropertyShape).count & 127;
+                    let has_fresh: i32 = run.has_fresh;
                     if ref_test!(run.slots, null) {
                         let grown: PropertyValuesArray = [null; size + count];
                         if size > 0 {
                             array_copy(PropertyValuesArray, PropertyValuesArray, grown, 0, object.values, 0, size);
                         }
                         array_copy(PropertyValuesArray, PropertyValuesArray, grown, size, values, 0, count);
+                        if has_fresh != 0 {
+                            let fkeys: I32Array = run.keys;
+                            let fi: i32 = 0;
+                            while fi < count {
+                                let fk: i32 = fkeys[fi];
+                                if (fk & 1610612736) != 0 {
+                                    grown[size + fi] = fs_field_define_materialize(fk, values[fi]);
+                                }
+                                fi += 1;
+                            }
+                        }
                         object.values = grown;
                     } else {
                         let target_values: PropertyValuesArray = object.values;
@@ -57968,10 +58296,24 @@ pub fn generate_module() -> WatModule {
                             object.values = target_values;
                         }
                         let positions: I32Array = run.slots as I32Array;
-                        let index: i32 = 0;
-                        while index < count {
-                            target_values[positions[index]] = values[index];
-                            index += 1;
+                        if has_fresh == 0 {
+                            let index: i32 = 0;
+                            while index < count {
+                                target_values[positions[index]] = values[index];
+                                index += 1;
+                            }
+                        } else {
+                            let fkeys: I32Array = run.keys;
+                            let index: i32 = 0;
+                            while index < count {
+                                let fk: i32 = fkeys[index];
+                                let fv: anyref = values[index];
+                                if (fk & 1610612736) != 0 {
+                                    fv = fs_field_define_materialize(fk, fv);
+                                }
+                                target_values[positions[index]] = fv;
+                                index += 1;
+                            }
                         }
                     }
                     object.shape = run.final_shape;
@@ -57983,7 +58325,12 @@ pub fn generate_module() -> WatModule {
             let keys: I32Array = run.keys;
             let step: i32 = 0;
             while step < count {
-                fs_define_field(target, keys[step], values[step]);
+                let raw_key: i32 = keys[step];
+                let val: anyref = values[step];
+                if (raw_key & 1610612736) != 0 {
+                    val = fs_field_define_materialize(raw_key, val);
+                }
+                fs_define_field(target, raw_key & 536870911, val);
                 step += 1;
             }
             if run.state == 0 && !ref_test!(current, null) {

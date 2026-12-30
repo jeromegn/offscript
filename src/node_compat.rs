@@ -14,10 +14,15 @@
 //! - `node_write_std(fd, view)`: writes a Uint8Array (or subclass) to fd 1/2;
 //!   false when the view is detached/shared/not a Uint8Array or the host has
 //!   no sink.
-//! - `node_set_tick_pending(flag)` / `node_register_tick_drain(fn)`: the
-//!   microtask drain calls `fn()` (truthy when it ran any tick) whenever the
-//!   flag is set: before the first job, whenever the job queue empties, and
-//!   after each task (timer/atomics wake-up) before that task's microtasks.
+//! - `node_tick_push(fn, count, a, b)` / `node_tick_push_all(fn, ...args)`:
+//!   queue a `process.nextTick` callback with up to two, or any number of,
+//!   arguments. The microtask drain runs every queued tick, each in the
+//!   AsyncLocalStorage frame that queued it: before the first job, whenever
+//!   the job queue empties, and after each task (timer/atomics wake-up)
+//!   before that task's microtasks.
+//! - `node_events_add(emitter, type, fn)` / `node_events_remove(...)`:
+//!   EventEmitter's `on` and `removeListener` for an event with no other
+//!   listener on an ordinary emitter; false leaves the call to JavaScript.
 //! - `node_set_immediate(fn)`: the drain calls `fn()` once, as a task, when no
 //!   tick or job is left and before any other task or rejection report.
 //! - `node_last_error()`: the message of the last failed zlib/crypto host
@@ -397,7 +402,7 @@ const PREFIX: &str = "fs_node_";
 
 /// Keep or remove the `fs_node_` natives (vendor/jawsm/src/wasm.rs). Disabled
 /// removes them with their imports and globals; enabled routes the drain's
-/// `fs_tick_poll` hook to the guest's registered nextTick drain,
+/// `fs_tick_poll` hook to the nextTick queue (`fs_node_tick_run`),
 /// `fs_immediate_poll` to its setImmediate batch, and the job owner hooks to
 /// the AsyncLocalStorage frame.
 #[cfg(not(offscript_compact))]

@@ -35,18 +35,35 @@ use std::collections::{BTreeMap, BTreeSet};
 use tarnik_ast::{Name, Signature, WasmType as T, WatFunction, WatInstruction as W, WatModule};
 
 const MAX_FUNC_SITES: usize = 10;
+const MAX_FUNC_SITES_TIER2: usize = 40;
 const MAX_BATCH_SITES: usize = 20;
 const MAX_BATCH_SITES_CAP: usize = 64;
-const MAX_RECORDED_SITES_PER_FUNC: usize = 64;
+const MAX_BATCH_SITES_TIER2_CAP: usize = 640;
+/// Bounds the retained layout of one function (React's `eK` has 400 sites).
+const MAX_RECORDED_SITES_PER_FUNC: usize = 512;
+/// A harvested site ran in its Tier-1 fragment, however deep it is nested.
+const MAX_HARVESTED_DEPTH: usize = 12;
 const MAX_PO_LOCALS: usize = 3;
 const INVALID_SHAPE: i32 = i32::MIN;
 const MIN_LARGE_METHOD_SITES: usize = 6;
 
-fn batch_budget(body_count: usize) -> usize {
-    MAX_BATCH_SITES.max((body_count * 5).min(MAX_BATCH_SITES_CAP))
+fn batch_budget(body_count: usize, harvested: bool) -> usize {
+    if harvested {
+        (body_count * 8).clamp(96, MAX_BATCH_SITES_TIER2_CAP)
+    } else {
+        MAX_BATCH_SITES.max((body_count * 5).min(MAX_BATCH_SITES_CAP))
+    }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+fn func_budget(harvested: bool) -> usize {
+    if harvested {
+        MAX_FUNC_SITES_TIER2
+    } else {
+        MAX_FUNC_SITES
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum HarvestedKind {
     OwnData,
     OwnGetter,
@@ -67,7 +84,41 @@ pub(crate) struct HarvestedOwn {
     pub key_offset: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+/// What the code of a harvested site bakes in: where the property lies. The
+/// shapes that place it there are numbered in the order in which a Store created
+/// them, so two workers rarely agree on one. The code compares with globals of
+/// its instance instead, which each Store sets when it installs the unit
+/// (`HarvestedOwn::words`), and so all workers can share it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct SiteForm {
+    pub kind: HarvestedKind,
+    /// The receiver has no own properties. Every Store numbers that shape alike.
+    pub root: bool,
+    pub slot1: i32,
+    pub slot2: Option<i32>,
+}
+
+/// A site's word that no shape equals: not `$key_filter`'s zero, a compact
+/// word (up to 61,439) or a dictionary's (from `0x4000_0000`).
+pub(crate) const NO_SHAPE: i32 = 0x3fff_ffff;
+
+impl HarvestedOwn {
+    pub(crate) fn form(&self) -> SiteForm {
+        SiteForm {
+            kind: self.kind,
+            root: self.shape1 == 1,
+            slot1: self.slot1,
+            slot2: self.shape2.map(|(_, slot)| slot),
+        }
+    }
+
+    /// The words that a site of this form compares with.
+    pub(crate) fn words(&self) -> [i32; 2] {
+        [self.shape1, self.shape2.map_or(NO_SHAPE, |(shape, _)| shape)]
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum IcSiteKind {
     Read,
     Store,
@@ -80,6 +131,9 @@ pub(crate) struct RecordedIcSite {
     pub rel_offset: u32,
     pub kind: IcSiteKind,
     pub name_bytes: Vec<u8>,
+    /// Where the unit's data has this site's two shape words, if its code has
+    /// a constant path.
+    pub constant: Option<(u32, SiteForm)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -341,7 +395,7 @@ pub(crate) fn collect_function_ic_sites(
                     && let Some(name_off) = list[name_at].data_identity()
                     && let Some(name_bytes) = resolve_name(name_off)
                 {
-                    out.push(RecordedIcSite { rel_offset, kind, name_bytes });
+                    out.push(RecordedIcSite { rel_offset, kind, name_bytes, constant: None });
                 }
             }
             for_each_list(&list[i], |child| walk(child, data_start, resolve_name, out));
@@ -827,9 +881,11 @@ fn emit_special_harvested_site(
     cand: &Candidate,
     mode: EmitMode,
     h: HarvestedOwn,
+    words: &[String; 2],
     anyref_array: bool,
     invalidate_shape_on_miss: bool,
 ) -> Vec<W> {
+    let [s1, s2] = words;
     let mut hit = Vec::new();
     match mode {
         EmitMode::Dominated { slot, .. } => {
@@ -875,14 +931,12 @@ fn emit_special_harvested_site(
     };
     let recv_check = if h.shape1 > 1 {
         format!(
-            "local.get {OBJ} struct.get $Object $key_filter i32.const {s1} i32.ne
+            "local.get {OBJ} struct.get $Object $key_filter global.get {s1} i32.ne
              if
                {val_ok}
                local.get {OBJ} struct.get $PropertyMap $shape br_on_null {MISS}
-               struct.get $PropertyShape $id i32.const {s1_id} i32.ne br_if {MISS}
+               struct.get $PropertyShape $id i32.const 1 i32.add global.get {s1} i32.ne br_if {MISS}
              end",
-            s1 = h.shape1,
-            s1_id = h.shape1 - 1,
         )
     } else {
         format!(
@@ -896,7 +950,7 @@ fn emit_special_harvested_site(
             hit.push(raw(&format!(
                 "local.get {OBJ} struct.get $Object $value ref.is_null i32.eqz br_if {MISS}
                  local.get {OBJ} struct.get $PropertyMap $shape br_on_null {MISS}
-                 struct.get $PropertyShape $id i32.const {s1_id} i32.ne br_if {MISS}
+                 struct.get $PropertyShape $id i32.const 1 i32.add global.get {s1} i32.ne br_if {MISS}
                  (block $fs_cic_acc (result (ref $AccessorMethod))
                    local.get {OBJ} struct.get $PropertyMap $values
                    i32.const {slot} array.get $PropertyValuesArray
@@ -907,31 +961,29 @@ fn emit_special_harvested_site(
                      br_on_non_null $fs_cic_get
                      ref.null any br $fs_cic_val_ready)
                    local.get {src} call $fs_call_getter)",
-                s1_id = h.shape1 - 1,
                 slot = h.slot1,
                 src = cand.orig_recv,
             )));
         }
         HarvestedKind::ProtoData => {
-            let (ps, pslot) = h.shape2.unwrap();
+            let (_, pslot) = h.shape2.unwrap();
             hit.push(raw(&format!(
                 "{recv_check}
                  (block $fs_cic_pcast (result (ref $Object))
                    local.get {OBJ} struct.get $Object $own_prototype
                    br_on_cast $fs_cic_pcast anyref (ref $Object) drop br {MISS})
-                 local.tee {PROTO} struct.get $Object $key_filter i32.const {ps} i32.ne
+                 local.tee {PROTO} struct.get $Object $key_filter global.get {s2} i32.ne
                  if
                    local.get {PROTO} struct.get $Object $value ref.is_null i32.eqz br_if {MISS}
                    local.get {PROTO} struct.get $PropertyMap $shape br_on_null {MISS}
-                   struct.get $PropertyShape $id i32.const {ps_id} i32.ne br_if {MISS}
+                   struct.get $PropertyShape $id i32.const 1 i32.add global.get {s2} i32.ne br_if {MISS}
                  end
                  local.get {PROTO} struct.get $PropertyMap $values
                  i32.const {pslot} array.get $PropertyValuesArray",
-                ps_id = ps - 1,
             )));
         }
         HarvestedKind::ProtoGetter => {
-            let (ps, pslot) = h.shape2.unwrap();
+            let (_, pslot) = h.shape2.unwrap();
             hit.push(raw(&format!(
                 "{recv_check}
                  (block $fs_cic_pcast (result (ref $Object))
@@ -939,7 +991,7 @@ fn emit_special_harvested_site(
                    br_on_cast $fs_cic_pcast anyref (ref $Object) drop br {MISS})
                  local.tee {PROTO} struct.get $Object $value ref.is_null i32.eqz br_if {MISS}
                  local.get {PROTO} struct.get $PropertyMap $shape br_on_null {MISS}
-                 struct.get $PropertyShape $id i32.const {ps_id} i32.ne br_if {MISS}
+                 struct.get $PropertyShape $id i32.const 1 i32.add global.get {s2} i32.ne br_if {MISS}
                  (block $fs_cic_acc (result (ref $AccessorMethod))
                    local.get {PROTO} struct.get $PropertyMap $values
                    i32.const {pslot} array.get $PropertyValuesArray
@@ -950,7 +1002,6 @@ fn emit_special_harvested_site(
                      br_on_non_null $fs_cic_get
                      ref.null any br $fs_cic_val_ready)
                    local.get {src} call $fs_call_getter)",
-                ps_id = ps - 1,
                 src = cand.orig_recv,
             )));
         }
@@ -1006,12 +1057,21 @@ fn emit_special_harvested_site(
     out
 }
 
-fn emit_site(cand: &Candidate, mode: EmitMode, multi_recv: bool, anyref_array: bool, had_live_shape: bool) -> Vec<W> {
+/// `words` names the globals of a harvested site.
+fn emit_site(
+    cand: &Candidate,
+    mode: EmitMode,
+    words: &[String; 2],
+    multi_recv: bool,
+    anyref_array: bool,
+    had_live_shape: bool,
+) -> Vec<W> {
     if let Some(h) = cand.harvested
         && h.kind != HarvestedKind::OwnData
     {
-        return emit_special_harvested_site(cand, mode, h, anyref_array, had_live_shape);
+        return emit_special_harvested_site(cand, mode, h, words, anyref_array, had_live_shape);
     }
+    let [s1, s2] = words;
     let mut hit = Vec::new();
     let invalidate_shape_on_miss;
     let is_read = cand.kind.is_read_like();
@@ -1034,14 +1094,13 @@ fn emit_site(cand: &Candidate, mode: EmitMode, multi_recv: bool, anyref_array: b
     );
     let emit_const_slot_check = |h: HarvestedOwn, range_check_kf: bool| -> W {
         let mut slot_block = vec![raw(&format!(
-            "local.get {SHAPE} i32.const {s1} i32.eq
+            "local.get {SHAPE} global.get {s1} i32.eq
              if i32.const {sl1} br $fs_cic_slot end",
-            s1 = h.shape1,
             sl1 = h.slot1,
         ))];
-        if let Some((s2, sl2)) = h.shape2 {
+        if let Some((_, sl2)) = h.shape2 {
             slot_block.push(raw(&format!(
-                "local.get {SHAPE} i32.const {s2} i32.eq
+                "local.get {SHAPE} global.get {s2} i32.eq
                  if i32.const {sl2} br $fs_cic_slot end",
             )));
         }
@@ -1281,6 +1340,8 @@ struct Rewriter<'a> {
     chosen: BTreeSet<usize>,
     /// Canonical receiver local -> `(po_slot_index, needs_reset, count >= 4)`.
     po_map: NameMap<(usize, bool, bool)>,
+    /// The cells of the sites with a constant path, over all functions.
+    constants: &'a mut Vec<(i32, SiteForm)>,
     used_po: [bool; MAX_PO_LOCALS],
     used_shape: bool,
     used_split: bool,
@@ -1364,7 +1425,19 @@ impl Rewriter<'_> {
                     } else {
                         EmitMode::Standalone { save_shape: false }
                     };
-                    let replacement = emit_site(&cand, mode, multi_recv, self.anyref_array, had_live_shape);
+                    let words = match (cand.harvested, cand.cell_op.data_identity()) {
+                        (Some(h), Some(cell)) => {
+                            // Inlining can copy a site. Its copies share the cell.
+                            let at = self.constants.iter().position(|&(c, _)| c == cell).unwrap_or_else(|| {
+                                self.constants.push((cell, h.form()));
+                                self.constants.len() - 1
+                            });
+                            shape_globals(at)
+                        }
+                        _ => Default::default(),
+                    };
+                    let replacement =
+                        emit_site(&cand, mode, &words, multi_recv, self.anyref_array, had_live_shape);
                     if cand.kind.is_read_like() {
                         self.stats.reads += 1;
                     } else {
@@ -1629,7 +1702,7 @@ fn count_residual_calls(list: &[W], target: &str, in_loop: bool) -> (usize, bool
 
 #[cfg(test)]
 pub(crate) fn run(module: &mut WatModule) -> Stats {
-    let mut stats = run_sites(module, None);
+    let mut stats = run_sites(module, None, &mut Vec::new());
     stats.methods = localize_residual_methods(module);
     stats
 }
@@ -1876,6 +1949,30 @@ fn upgrade_object_cse_guards(module: &mut WatModule) {
     }
 }
 
+/// The globals of the `at`th site with a constant path.
+fn shape_globals(at: usize) -> [String; 2] {
+    [format!("$fs_unit_shape_{at}"), format!("$fs_unit_shape_{at}b")]
+}
+
+/// Give the unit the globals that `constants` compare with. Their values come
+/// from two words per site at `address`, once the installer has filled them.
+/// Returns the code that reads them, for the start of the unit's entry.
+pub(crate) fn place_shape_globals(module: &mut WatModule, constants: &[(i32, SiteForm)], address: usize) -> anyhow::Result<Vec<W>> {
+    let mut load = Vec::new();
+    for (at, (_, form)) in constants.iter().enumerate() {
+        for (word, name) in shape_globals(at).into_iter().enumerate() {
+            // A root's word and an absent second one are never compared.
+            if if word == 0 { form.root } else { form.slot2.is_none() } { continue; }
+            let word = i32::try_from(address + 8 * at + 4 * word)?;
+            load.extend([module.data_address(word), W::I32Load(None), W::global_set(name.as_str())]);
+            module.globals.insert(name.as_str().into(), tarnik_ast::Global {
+                name: name.as_str().into(), ty: T::I32, mutable: true, init: vec![W::I32Const(NO_SHAPE)],
+            });
+        }
+    }
+    Ok(load)
+}
+
 fn unwrap_harvested_loop_methods(
     list: &mut Vec<W>,
     harvested_cells: &BTreeMap<i32, HarvestedOwn>,
@@ -1930,9 +2027,13 @@ fn unwrap_harvested_loop_methods(
 /// Specialize dominated plain-object reads/stores, 2-way loop bimorphic reads,
 /// and (on Tier-2 consolidated super-units) harvested constant-shape reads/stores
 /// before `hot_reads` and `method_pair` run.
+///
+/// Lists the cells of the sites with a constant path in `constants`, for
+/// `place_shape_globals`.
 pub(crate) fn run_sites(
     module: &mut WatModule,
     harvested_cells: Option<&BTreeMap<i32, HarvestedOwn>>,
+    constants: &mut Vec<(i32, SiteForm)>,
 ) -> Stats {
     upgrade_unit_local_leaves(module);
     upgrade_object_cse_guards(module);
@@ -1943,9 +2044,12 @@ pub(crate) fn run_sites(
         .own_function_values()
         .filter(|f| body_name(&f.name).is_some())
         .count();
-    let mut remaining = batch_budget(body_count);
-    let mut stats = Stats::default();
     let harvested_cells = harvested_cells.filter(|m| !m.is_empty());
+    let has_harvested = harvested_cells.is_some();
+    let mut remaining = batch_budget(body_count, has_harvested);
+    let mut unharvested_remaining = MAX_BATCH_SITES.max((body_count * 5).min(MAX_BATCH_SITES_CAP));
+    let per_func_limit = func_budget(has_harvested);
+    let mut stats = Stats::default();
     for function in module.functions_mut() {
         if body_name(&function.name).is_none() {
             continue;
@@ -1961,6 +2065,10 @@ pub(crate) fn run_sites(
         for s in &surveyed {
             *recv_counts.entry(s.receiver.clone()).or_default() += 1;
         }
+        let fn_has_harvested = surveyed.iter().any(|s| s.harvested || s.non_own_harvested);
+        if has_harvested && !fn_has_harvested && unharvested_remaining == 0 {
+            continue;
+        }
         // Score candidates: keep loop sites, harvested Tier-2 constant-shape sites,
         // and shallow repeated receivers; drop deep cold branches to keep `.text` compact.
         let mut scored: Vec<(usize, usize)> = surveyed
@@ -1968,12 +2076,16 @@ pub(crate) fn run_sites(
             .enumerate()
             .filter_map(|(idx, s)| {
                 let n = recv_counts.get(&s.receiver).copied().unwrap_or(0);
-                let eligible = if s.in_loop {
+                let any_harvested = s.harvested || s.non_own_harvested;
+                if has_harvested && !any_harvested && unharvested_remaining == 0 {
+                    return None;
+                }
+                let eligible = if any_harvested {
+                    s.branch_depth <= MAX_HARVESTED_DEPTH
+                } else if s.in_loop {
                     s.branch_depth <= 2
                 } else {
-                    (s.non_own_harvested && s.branch_depth <= 1)
-                        || (n >= 2 && s.branch_depth <= 1)
-                        || (n >= 4 && s.branch_depth <= 2)
+                    (n >= 2 && s.branch_depth <= 1) || (n >= 4 && s.branch_depth <= 2)
                 };
                 if !eligible {
                     return None;
@@ -1991,7 +2103,12 @@ pub(crate) fn run_sites(
             continue;
         }
         scored.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        let limit = MAX_FUNC_SITES.min(remaining);
+        let fn_cap = if fn_has_harvested {
+            per_func_limit
+        } else {
+            MAX_FUNC_SITES.min(unharvested_remaining)
+        };
+        let limit = fn_cap.min(remaining);
         let chosen: BTreeSet<usize> = scored.into_iter().take(limit).map(|(idx, _)| idx).collect();
         if chosen.is_empty() {
             continue;
@@ -2033,6 +2150,7 @@ pub(crate) fn run_sites(
             anyref_array,
             chosen,
             po_map,
+            constants: &mut *constants,
             used_po: [false; MAX_PO_LOCALS],
             used_shape: false,
             used_split: false,
@@ -2052,7 +2170,10 @@ pub(crate) fn run_sites(
             continue;
         }
         function.set_body(body);
-        remaining = remaining.saturating_sub(done.reads + done.stores);
+        let spent = done.reads + done.stores;
+        remaining = remaining.saturating_sub(spent);
+        let unharvested_spent = spent.saturating_sub(done.const_specialized);
+        unharvested_remaining = unharvested_remaining.saturating_sub(unharvested_spent);
         function.add_local_exact(OBJ, T::ref_null("$Object"));
         function.add_local_exact(SITE, T::I32);
         if used_proto {
@@ -2237,7 +2358,7 @@ mod tests {
     }
 
     #[test]
-    fn harvested_tier2_constant_shapes_emit_zero_memory_loads_on_hit() {
+    fn harvested_sites_compare_with_their_instance_shapes_first() {
         let mut cell_mono = [0u8; 32];
         cell_mono[24..28].copy_from_slice(&42i32.to_le_bytes());
         cell_mono[28..32].copy_from_slice(&3i32.to_le_bytes());
@@ -2275,10 +2396,10 @@ mod tests {
         ];
         let mut m_small = module(std::mem::take(&mut small_non_loop));
         let harvested = BTreeMap::from([(32, h_mono), (64, h_bi), (96, h_mono)]);
-        assert_eq!(run_sites(&mut m_small, Some(&harvested)), Stats::default());
+        assert_eq!(run_sites(&mut m_small, Some(&harvested), &mut Vec::new()), Stats::default());
 
-        // Eligible multi-access / loop sites bake zero-memory-load constant-shape
-        // checks first (`i32.const 42` / `i32.const 77`), followed by the adaptive
+        // Eligible multi-access / loop sites compare with the instance's shapes
+        // first (`$fs_unit_shape_*`) and bake in the slots, followed by the adaptive
         // live cell fallback (`offset=24` -> `offset=28`) for post-consolidation routes.
         let mut body = vec![W::local_get("$a"), W::I32Const(10), W::I32Const(32), W::call(READ_AT), W::Drop];
         body.extend([W::local_get("$a"), W::I32Const(20), W::I32Const(64), W::call(READ_AT), W::Drop]);
@@ -2291,15 +2412,26 @@ mod tests {
             W::call(STORE_AT),
         ]);
         let mut m = module(body);
-        let stats = run_sites(&mut m, Some(&harvested));
+        let mut constants = Vec::new();
+        let stats = run_sites(&mut m, Some(&harvested), &mut constants);
+        assert_eq!(constants, [(32, h_mono.form()), (64, h_bi.form()), (96, h_mono.form())]);
         assert_eq!(stats.const_specialized, 3);
         assert_eq!(stats.stores, 1);
         let text = m.get_function("fs_scalar_body_f-1").unwrap().to_string();
         assert!(!text.contains("$PropertyShape"), "flat key_filter IC must not chase $PropertyShape:\n{text}");
-        let pos_c42 = text.find("i32.const 42").expect("missing constant shape 42");
-        let pos_c77 = text.find("i32.const 77").expect("missing constant shape 77");
+        assert!(!text.contains("i32.const 42") && !text.contains("i32.const 77"), "a Store's shape in shared code:\n{text}");
+        let pos_c42 = text.find("global.get $fs_unit_shape_0").expect("missing first shape");
+        let pos_c77 = text.find("global.get $fs_unit_shape_1b").expect("missing second shape");
         let pos_adaptive = text.find("offset=24").expect("missing multi-route adaptive fallback");
         assert!(pos_c42 < pos_adaptive && pos_c77 < text.rfind("offset=24").unwrap(), "{text}");
+        // Each global that the code compares with starts out unlike any shape
+        // and takes its value from the site's words.
+        let load = place_shape_globals(&mut m, &constants, 128).unwrap();
+        assert_eq!(load.len(), 3 * 4);
+        for (name, address) in [("$fs_unit_shape_0", 128), ("$fs_unit_shape_1", 136), ("$fs_unit_shape_1b", 140), ("$fs_unit_shape_2", 144)] {
+            assert_eq!(m.globals[name].init, [W::I32Const(NO_SHAPE)]);
+            assert!(load.windows(3).any(|w| w[0] == W::I32Const(address) && w[2] == W::global_set(name)));
+        }
     }
 
     #[test]
@@ -2398,7 +2530,7 @@ mod tests {
             (64, h_proto_data),
             (96, h_proto_get),
         ]);
-        let stats = run_sites(&mut m, Some(&harvested));
+        let stats = run_sites(&mut m, Some(&harvested), &mut Vec::new());
         assert_eq!(stats.const_specialized, 3);
         let text = m.get_function("fs_scalar_body_f-1").unwrap().to_string();
         assert!(text.contains("$AccessorMethod"), "{text}");

@@ -12,7 +12,9 @@
 //! - **5 words (`len == 5`)**: Exact 1-unit matcher with non-ASCII rules in `words[4]`
 //!   (`bit 0`: `\s` whitespace; `bit 1`: negated `[^...]` / `\D` / `\W` / `\S`,
 //!   admitted only when neither `u` nor `v` is set so UTF-16 code-unit matching is
-//!   exact across surrogate pairs and line terminators).
+//!   exact across surrogate pairs and line terminators; 4: all but the line
+//!   separators U+2028 and U+2029, as `.`; 5: just these two, as in the
+//!   `/[<>\u2028\u2029]/g` that makes JSON safe inside a script).
 //! - **Sequence words (`len >= 6`, `words[4] < 0`)**: Exact capture-free deterministic
 //!   sequence matcher (`1..=32` steps, optional `^` and `$` when `!multiline`,
 //!   greedy `EXACT_1`, `+`, `*`, `?`, and expanded `{1..=16}` quantifiers verified
@@ -223,6 +225,30 @@ pub(crate) fn install(module: &mut WatModule) {
          local.get $out local.get $k i32.const 2 i32.add local.tee $j
          local.get $out local.get $j array.get $I64Array i64.const 1 i64.or array.set $I64Array",
     );
+    // A line separator at `pos` of a class, as itself or as an escape: its
+    // length << 2, plus 1 for U+2028 or 2 for U+2029. Otherwise 0.
+    raw(
+        module,
+        "fs_rx_separator",
+        &[("$src", T::Anyref), ("$pos", T::I32), ("$end", T::I32)],
+        Some(T::I32),
+        &[("$c", T::I32), ("$i", T::I32)],
+        &format!(
+            "local.get $src local.get $pos {CODE} i32.const 8232 i32.sub local.tee $c
+             i32.const 2 i32.lt_u if local.get $c i32.const 5 i32.add return end
+             local.get $pos i32.const 6 i32.add local.get $end i32.gt_s if i32.const 0 return end
+             loop $prefix
+               local.get $src local.get $pos local.get $i i32.add {CODE}
+               i64.const {prefix} local.get $i i32.const 3 i32.shl i64.extend_i32_u i64.shr_u
+               i32.wrap_i64 i32.const 255 i32.and i32.ne if i32.const 0 return end
+               local.get $i i32.const 1 i32.add local.tee $i i32.const 5 i32.lt_u br_if $prefix
+             end
+             local.get $src local.get $pos i32.const 5 i32.add {CODE} i32.const 56 i32.sub local.tee $c
+             i32.const 2 i32.ge_u if i32.const 0 return end
+             local.get $c i32.const 25 i32.add",
+            prefix = u64::from_le_bytes(*b"\\u202\0\0\0"),
+        ),
+    );
     // Character class `[...]` or negated `[^...]` at `pos` (`src[pos] == '['`).
     // Writes `(lo, hi, na)` into `out[0..3]` (with ignoreCase folding applied
     // BEFORE negation) and returns the position after `']'`, or -1.
@@ -239,6 +265,7 @@ pub(crate) fn install(module: &mut WatModule) {
             ("$e", T::I32),
             ("$neg", T::I32),
             ("$cmode", T::I32),
+            ("$separators", T::I32),
         ],
         &format!(
             "local.get $out i32.const 0 i64.const 0 array.set $I64Array
@@ -259,6 +286,10 @@ pub(crate) fn install(module: &mut WatModule) {
                local.get $i local.get $end i32.ge_s if i32.const -1 return end
                local.get $src local.get $i {CODE} local.tee $ch
                i32.const 93 i32.eq if
+                 local.get $separators if
+                   local.get $separators i32.const 3 i32.ne if i32.const -1 return end
+                   local.get $out i32.const 2 local.get $out i32.const 2 array.get $I64Array i64.const 4 i64.or array.set $I64Array
+                 end
                  local.get $mode i32.const 4 i32.and if
                    local.get $out i32.const 1
                    local.get $out i32.const 1 array.get $I64Array call $fs_rx_fold_icase
@@ -269,7 +300,21 @@ pub(crate) fn install(module: &mut WatModule) {
                    local.get $out i32.const 1 local.get $out i32.const 1 array.get $I64Array i64.const -1 i64.xor array.set $I64Array
                    local.get $out i32.const 2 local.get $out i32.const 2 array.get $I64Array i64.const 7 i64.xor array.set $I64Array
                  end
+                 local.get $out i32.const 2 array.get $I64Array call $fs_rx_na_ok i32.eqz if i32.const -1 return end
                  local.get $i i32.const 1 i32.add return
+               end
+               local.get $ch i32.const 92 i32.eq local.get $ch i32.const 128 i32.ge_u i32.or if
+                 local.get $src local.get $i local.get $end call $fs_rx_separator local.tee $e if
+                   local.get $separators local.get $e i32.const 3 i32.and i32.or local.set $separators
+                   local.get $i local.get $e i32.const 2 i32.shr_u i32.add local.tee $i
+                   i32.const 1 i32.add local.get $end i32.lt_s if
+                     local.get $src local.get $i {CODE} i32.const 45 i32.eq if
+                       local.get $src local.get $i i32.const 1 i32.add {CODE} i32.const 93 i32.ne if i32.const -1 return end
+                     end
+                   end
+                   i32.const -1 local.set $prev
+                   br $members
+                 end
                end
                local.get $ch i32.const 128 i32.ge_u if i32.const -1 return end
                local.get $ch i32.const 92 i32.eq if
@@ -416,7 +461,8 @@ pub(crate) fn install(module: &mut WatModule) {
                i32.const 0 i32.lt_s if i32.const -1 return end
                local.get $ulo local.get $out i32.const 0 array.get $I64Array i64.or local.set $ulo
                local.get $uhi local.get $out i32.const 1 array.get $I64Array i64.or local.set $uhi
-               local.get $una local.get $out i32.const 2 array.get $I64Array i64.or local.set $una
+               local.get $una local.get $out i32.const 2 array.get $I64Array i64.or local.tee $una
+               call $fs_rx_na_ok i32.eqz if i32.const -1 return end
                local.get $next local.get $end i32.ge_s if
                  local.get $top if
                    local.get $out i32.const 0 local.get $ulo array.set $I64Array
@@ -660,9 +706,20 @@ pub(crate) fn install(module: &mut WatModule) {
              unreachable"
         ),
     );
+    // Whether `fs_rx_na_to_ws` can express this mask: not the spaces without
+    // the separators, nor the separators with everything but the spaces.
+    raw(
+        module,
+        "fs_rx_na_ok",
+        &[("$na", T::I64)],
+        Some(T::I32),
+        &[],
+        "local.get $na i64.const 2 i64.ne local.get $na i64.const 5 i64.ne i32.and",
+    );
     // Convert 3-bit `na` mask (bit 0 = non-space >=128, bit 1 = non-LT space >=128,
     // bit 2 = U+2028/U+2029) to 5-word/step `ws` encoding:
-    //   0 = none, 1 = space, 2 = all, 3 = non-space, 4 = dot (all except U+2028/U+2029).
+    //   0 = none, 1 = space, 2 = all, 3 = non-space, 4 = dot (all except U+2028/U+2029),
+    //   5 = U+2028/U+2029.
     raw(
         module,
         "fs_rx_na_to_ws",
@@ -673,6 +730,7 @@ pub(crate) fn install(module: &mut WatModule) {
          local.get $na i32.const 6 i32.eq if i32.const 1 return end
          local.get $na i32.const 7 i32.eq if i32.const 2 return end
          local.get $na i32.const 3 i32.eq if i32.const 4 return end
+         local.get $na i32.const 4 i32.eq if i32.const 5 return end
          i32.const 3",
     );
     // Compile a deterministic capture-free sequence (`1..=32` steps) into a
@@ -1399,8 +1457,9 @@ pub(crate) fn install(module: &mut WatModule) {
            local.get $c i32.const 64 i32.lt_u if (result i64) local.get $lo else local.get $hi end
            local.get $c i64.extend_i32_u i64.shr_u i64.const 1 i64.and i64.eqz i32.eqz return
          end
-         local.get $ws i32.const 4 i32.eq if
-           local.get $c i32.const 8232 i32.sub i32.const 2 i32.ge_u return
+         local.get $ws i32.const 4 i32.ge_u if
+           local.get $c i32.const 8232 i32.sub i32.const 2 i32.lt_u
+           local.get $ws i32.const 4 i32.eq i32.xor return
          end
          local.get $ws i32.const 1 i32.and if (result i32) local.get $c call $fs_regexp_space_unit else i32.const 0 end
          local.get $ws i32.const 1 i32.shr_u i32.xor",
@@ -1466,6 +1525,13 @@ pub(crate) fn install(module: &mut WatModule) {
              local.get $str struct.get $String $info i32.const 536870911 i32.and local.set $base
              local.get $data ref.test (ref $StringBytes) if
                local.get $data ref.cast (ref $StringBytes) local.set $bytes
+               local.get $ws i32.const 5 i32.eq if
+                 local.get $bytes ref.as_non_null local.get $lo local.get $hi
+                 local.get $base local.get $start i32.add local.get $base local.get $stop i32.add
+                 call $fs_bytes_index_of_set local.tee $i
+                 i32.const 0 i32.lt_s if i32.const -1 return end
+                 local.get $i local.get $base i32.sub return
+               end
                block $done
                  loop $scan
                    local.get $i local.get $stop i32.ge_s br_if $done
@@ -2164,8 +2230,9 @@ pub(crate) fn install(module: &mut WatModule) {
            local.get $c i32.const 64 i32.lt_u if (result i64) local.get $lo else local.get $hi end
            local.get $c i64.extend_i32_u i64.shr_u i64.const 1 i64.and i64.eqz i32.eqz if i32.const 1 return end
          else
-           local.get $ws i32.const 4 i32.eq if
-             local.get $c i32.const 8232 i32.sub i32.const 2 i32.ge_u if i32.const 1 return end
+           local.get $ws i32.const 4 i32.ge_u if
+             local.get $c i32.const 8232 i32.sub i32.const 2 i32.lt_u
+             local.get $ws i32.const 4 i32.eq i32.xor if i32.const 1 return end
            else
              local.get $ws i32.const 1 i32.and if (result i32) local.get $c call $fs_regexp_space_unit else i32.const 0 end
              local.get $ws i32.const 1 i32.shr_u i32.xor if i32.const 1 return end
@@ -2256,6 +2323,10 @@ pub(crate) fn install(module: &mut WatModule) {
              local.get $str struct.get $String $length i32.add local.set $end
              local.get $data ref.test (ref $StringBytes) if
                local.get $data ref.cast (ref $StringBytes) local.set $bytes
+               local.get $ws i32.const 5 i32.eq if
+                 local.get $bytes ref.as_non_null local.get $lo local.get $hi local.get $p local.get $end
+                 call $fs_bytes_index_of_set i32.const 0 i32.ge_s return
+               end
                block $none
                  loop $units
                    local.get $p local.get $end i32.ge_s br_if $none

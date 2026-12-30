@@ -71,6 +71,8 @@ const AGENT_GLOBALS: &[&str] = &[
     "$fs_date_period_starts",
     "$fs_date_period_ends",
     "$fs_date_period_offsets",
+    // Weak tables of any realm wait here for the Store's next collection.
+    "$fs_weak_pending",
     // Weak notifications and watch IDs are shared by the Store.
     "$fs_web_abort_registry",
     // The holder keys and watch epoch are agent-wide; their GC roots must
@@ -3753,6 +3755,7 @@ mod tests {
             ("$global_object_prototype", "$fs_json_protos"),
             ("$global_array_prototype", "$fs_json_protos_epoch"),
             ("$fs_holder_refs", "$fs_watch_epoch"),
+            ("$fs_weak_pending", "$fs_weak_pending_count"),
             ("$fs_regex_held_refs", "$fs_regex_subject_slot"), ("$fs_regex_held_ints", "$fs_regex_held_clock"),
             ("$fs_date_period_starts", "$fs_date_period_next"), ("$fs_date_period_ends", "$fs_date_period_next"), ("$fs_date_period_offsets", "$fs_date_period_next"),
             ("$fs_typedarray_length_shape", "$fs_typedarray_length_index"),
@@ -7073,6 +7076,9 @@ mod tests {
             (func (export "page_dispatch_listeners") (param anyref anyref anyref i32))
             (global $kept (mut (ref null $q)) ref.null $q)
             (func (export "page_drain_jobs")
+                ;; A loop, as in the real one: otherwise its entry would not
+                ;; check the deadline.
+                (loop $never (br_if $never (i32.const 0)))
                 i32.const 5 array.new_default $q global.set $kept))"#;
         for (epoch, fuel) in [(false, false), (true, false), (false, true)] {
             let mut config = crate::runtime_config();

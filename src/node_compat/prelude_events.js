@@ -559,11 +559,20 @@
     return target;
   }
 
+  // The runtime adds an event's first listener, and removes its only one, for
+  // an emitter whose state is plain data. They return false, with nothing
+  // changed, when anything else needs the code here.
+  const eventsAdd = __es.node_events_add;
+  const eventsRemove = __es.node_events_remove;
+  __es.node_events_names('_events', '_eventsCount', 'listener', 'newListener', 'removeListener');
+
   EventEmitter.prototype.addListener = function addListener(type, listener) {
+    if (eventsAdd(this, type, listener)) return this;
     return _addListener(this, type, listener, false);
   };
   EventEmitter.prototype.on = EventEmitter.prototype.addListener;
   EventEmitter.prototype.prependListener = function prependListener(type, listener) {
+    if (eventsAdd(this, type, listener)) return this;
     return _addListener(this, type, listener, true);
   };
 
@@ -593,6 +602,7 @@
   };
 
   EventEmitter.prototype.removeListener = function removeListener(type, listener) {
+    if (eventsRemove(this, type, listener)) return this;
     checkListener(listener);
     const events = this._events;
     if (events === undefined) return this;

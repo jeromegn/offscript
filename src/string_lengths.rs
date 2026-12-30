@@ -380,6 +380,39 @@ fn flat_string_equality(module: &mut WatModule) {
          if local.get $second struct.get $String $hash local.tee $other
             if local.get $hash local.get $other i32.ne if i32.const 0 return end end end
          local.get $first local.get $second local.get $length return_call $fs_equal_flat_units");
+    for (helper, ty) in [
+        ("fs_units_equal_u8", "$StringBytes"),
+        ("fs_units_equal_u16", "$StringChars"),
+    ] {
+        if !module.is_frozen(helper) {
+            crate::ecmascript::raw(
+                module,
+                helper,
+                &[
+                    ("$a", T::r#ref(ty)),
+                    ("$a_at", T::I32),
+                    ("$b", T::r#ref(ty)),
+                    ("$b_at", T::I32),
+                    ("$len", T::I32),
+                ],
+                Some(T::I32),
+                &[("$i", T::I32)],
+                &format!(
+                    "block $done
+                       loop $l
+                         local.get $i local.get $len i32.ge_s br_if $done
+                         local.get $a local.get $a_at local.get $i i32.add array.get_u {ty}
+                         local.get $b local.get $b_at local.get $i i32.add array.get_u {ty}
+                         i32.ne if i32.const 0 return end
+                         local.get $i i32.const 1 i32.add local.set $i
+                         br $l
+                       end
+                     end
+                     i32.const 1"
+                ),
+            );
+        }
+    }
     let mut locals = vec![
         ("$left_start", T::I32),
         ("$right_start", T::I32),
@@ -390,7 +423,10 @@ fn flat_string_equality(module: &mut WatModule) {
     let mut body = String::from("
         local.get $first struct.get $String $info i32.const 536870911 i32.and local.set $left_start
         local.get $second struct.get $String $info i32.const 536870911 i32.and local.set $right_start");
-    for (kind, ty) in [("bytes", "$StringBytes"), ("wide", "$StringChars")] {
+    for (kind, ty, eq_helper) in [
+        ("bytes", "$StringBytes", "$fs_units_equal_u8"),
+        ("wide", "$StringChars", "$fs_units_equal_u16"),
+    ] {
         let (left, right) = if kind == "bytes" {
             ("$left_bytes", "$right_bytes")
         } else {
@@ -408,72 +444,11 @@ fn flat_string_equality(module: &mut WatModule) {
             local.get $left_start local.get $right_start i32.eq
             if
                 local.get {left} local.get {right} ref.eq if i32.const 1 return end
-                local.get {left} local.get $left_start array.get_u {ty}
-                local.get {right} local.get $left_start array.get_u {ty} i32.ne if i32.const 0 return end
-                local.get $length i32.const 1 i32.gt_u
-                if
-                    local.get $left_start local.get $length i32.add i32.const 1 i32.sub local.set $end
-                    local.get {left} local.get $end array.get_u {ty}
-                    local.get {right} local.get $end array.get_u {ty} i32.ne if i32.const 0 return end
-                    local.get $length i32.const 2 i32.gt_u
-                    if
-                        local.get $left_start i32.const 1 i32.add local.set $at
-                        block $same4_done_{kind} loop $same4_{kind}
-                            local.get $at i32.const 4 i32.add local.get $end i32.gt_u br_if $same4_done_{kind}
-                            local.get {left} local.get $at array.get_u {ty}
-                            local.get {right} local.get $at array.get_u {ty} i32.xor
-                            local.get {left} local.get $at i32.const 1 i32.add array.get_u {ty}
-                            local.get {right} local.get $at i32.const 1 i32.add array.get_u {ty} i32.xor i32.or
-                            local.get {left} local.get $at i32.const 2 i32.add array.get_u {ty}
-                            local.get {right} local.get $at i32.const 2 i32.add array.get_u {ty} i32.xor i32.or
-                            local.get {left} local.get $at i32.const 3 i32.add array.get_u {ty}
-                            local.get {right} local.get $at i32.const 3 i32.add array.get_u {ty} i32.xor i32.or
-                            if i32.const 0 return end
-                            local.get $at i32.const 4 i32.add local.set $at br $same4_{kind}
-                        end end
-                        block $same1_done_{kind} loop $same1_{kind}
-                            local.get $at local.get $end i32.ge_u br_if $same1_done_{kind}
-                            local.get {left} local.get $at array.get_u {ty}
-                            local.get {right} local.get $at array.get_u {ty} i32.ne if i32.const 0 return end
-                            local.get $at i32.const 1 i32.add local.set $at br $same1_{kind}
-                        end end
-                    end
-                end
-            else
-                local.get {left} local.get $left_start array.get_u {ty}
-                local.get {right} local.get $right_start array.get_u {ty} i32.ne if i32.const 0 return end
-                local.get $length i32.const 1 i32.gt_u
-                if
-                    local.get $length i32.const 1 i32.sub local.set $end
-                    local.get {left} local.get $left_start local.get $end i32.add array.get_u {ty}
-                    local.get {right} local.get $right_start local.get $end i32.add array.get_u {ty}
-                    i32.ne if i32.const 0 return end
-                    local.get $length i32.const 2 i32.gt_u
-                    if
-                        i32.const 1 local.set $at
-                        block $sh4_done_{kind} loop $sh4_{kind}
-                            local.get $at i32.const 4 i32.add local.get $end i32.gt_u br_if $sh4_done_{kind}
-                            local.get {left} local.get $left_start local.get $at i32.add array.get_u {ty}
-                            local.get {right} local.get $right_start local.get $at i32.add array.get_u {ty} i32.xor
-                            local.get {left} local.get $left_start local.get $at i32.add i32.const 1 i32.add array.get_u {ty}
-                            local.get {right} local.get $right_start local.get $at i32.add i32.const 1 i32.add array.get_u {ty} i32.xor i32.or
-                            local.get {left} local.get $left_start local.get $at i32.add i32.const 2 i32.add array.get_u {ty}
-                            local.get {right} local.get $right_start local.get $at i32.add i32.const 2 i32.add array.get_u {ty} i32.xor i32.or
-                            local.get {left} local.get $left_start local.get $at i32.add i32.const 3 i32.add array.get_u {ty}
-                            local.get {right} local.get $right_start local.get $at i32.add i32.const 3 i32.add array.get_u {ty} i32.xor i32.or
-                            if i32.const 0 return end
-                            local.get $at i32.const 4 i32.add local.set $at br $sh4_{kind}
-                        end end
-                        block $sh1_done_{kind} loop $sh1_{kind}
-                            local.get $at local.get $end i32.ge_u br_if $sh1_done_{kind}
-                            local.get {left} local.get $left_start local.get $at i32.add array.get_u {ty}
-                            local.get {right} local.get $right_start local.get $at i32.add array.get_u {ty}
-                            i32.ne if i32.const 0 return end
-                            local.get $at i32.const 1 i32.add local.set $at br $sh1_{kind}
-                        end end
-                    end
-                end
             end
+            local.get {left} local.get $left_start local.get {right} local.get $right_start local.get $length
+            call {eq_helper}
+            i32.eqz if i32.const 0 return end"));
+        body.push_str(&format!("
             local.get $length i32.const 4 i32.ge_u
             if
                 local.get $first struct.get $String $info local.get $second struct.get $String $info i32.or
@@ -1508,16 +1483,29 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
             ("$hint", T::I32),
             ("$slot", T::I32),
             ("$symbol_key", T::r#ref("$Symbol")),
+            ("$array", T::r#ref("$Array")),
         ] {
             function.add_local_exact(local, ty);
         }
         function.body.borrow_mut().clear();
-        function.add_instruction(W::Identifier(crate::allocator::flat_body(
+        function.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
             r#"
             block $general
               block $other
                 block $obj (result (ref $Object))
-                  local.get $target br_on_cast $obj anyref (ref $Object) drop br $general
+                  local.get $target br_on_cast $obj anyref (ref $Object) drop
+                  block $arr (result (ref $Array))
+                    local.get $target br_on_cast $arr anyref (ref $Array) drop br $general
+                  end
+                  local.tee $array struct.get $Array $numbers ref.is_null i32.eqz br_if $general
+                  local.get $prop_name call $fs_is_small_integer i32.eqz br_if $general
+                  local.get $prop_name call $fs_small_integer_value local.tee $slot
+                  local.get $array struct.get $Array $length i32.ge_u br_if $general
+                  local.get $array struct.get $Array $length_writable i32.const 2 i32.and br_if $general
+                  local.get $array struct.get $Array $array local.get $slot array.get $AnyrefArray
+                  {hole} br_if $general
+                  local.get $array struct.get $Array $array local.get $slot local.get $value
+                  array.set $AnyrefArray return
                 end
                 local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $other
                 local.get $object struct.get $PropertyMap $shape br_on_null $other local.set $shape
@@ -1598,7 +1586,8 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
             local.get $target local.get $prop_name local.get $value
             return_call $set_property_or_array_value_general
             "#,
-        )));
+            hole = crate::linear_buffers::BOXED_HOLE_TEST,
+        ))));
     }
     Ok(())
 }

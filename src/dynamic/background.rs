@@ -260,7 +260,7 @@ impl Window {
                 }
                 return if queue.node_demand {
                     let age_turns = queue.node_turns.wrapping_sub(pending.opened_turn);
-                    (age_turns >= SINGLE_UNIT_NODE_TURNS && queue.node_idle_turns >= CONSOLIDATE_IDLE_TURNS)
+                    (age_turns >= single_unit_node_turns() && queue.node_idle_turns >= CONSOLIDATE_IDLE_TURNS)
                         || age_turns >= CONSOLIDATE_NODE_TURNS
                 } else {
                     queue.crossings.saturating_sub(pending.opened) >= CONSOLIDATE_CROSSINGS
@@ -348,6 +348,7 @@ const COUNTED_NAMESPACES: usize = 1024;
 /// Post-warmup Tier-2 super-unit consolidation bounds & quiescence thresholds.
 const CONSOLIDATE_IDLE_TURNS: u8 = 6;
 const SINGLE_UNIT_NODE_TURNS: u32 = 12;
+const SINGLE_UNIT_DEFAULT_NODE_TURNS: u32 = 16;
 const CONSOLIDATE_NODE_TURNS: u32 = 32;
 const CONSOLIDATE_CROSSINGS: u64 = 512;
 const CONSOLIDATE_CHUNK_FUNCTIONS: usize = 192;
@@ -355,6 +356,7 @@ const CONSOLIDATE_CHUNK_BYTES: usize = 256 << 10;
 const MAX_CONSOLIDATE_NAMESPACES: usize = 128;
 const MAX_CONSOLIDATIONS_PER_BASE: u8 = 2;
 const MAX_SINGLE_UNIT_TIER2_PER_STORE: u8 = 32;
+const MAX_DEFAULT_SINGLE_UNIT_TIER2_PER_STORE: u8 = 4;
 const MAX_CONSOLIDATE_FUNCTIONS_PER_BASE: usize = 512;
 const MAX_RETIRED_UNITS: usize = 256;
 
@@ -366,6 +368,17 @@ pub(crate) fn consolidate_enabled() -> bool {
 #[cfg(test)]
 std::thread_local! {
     static TEST_SINGLE_UNIT_TIER2: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Sites of the unit installed last that got this Store's own shapes.
+    static TEST_KNOWN_SHAPES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn single_unit_tier2_forced() -> bool {
+    #[cfg(test)]
+    if TEST_SINGLE_UNIT_TIER2.with(std::cell::Cell::get) {
+        return true;
+    }
+    static FORCED: OnceLock<bool> = OnceLock::new();
+    *FORCED.get_or_init(|| std::env::var("OFFSCRIPT_SINGLE_UNIT_TIER2").as_deref() == Ok("1"))
 }
 
 pub(crate) fn single_unit_tier2_enabled() -> bool {
@@ -376,8 +389,36 @@ pub(crate) fn single_unit_tier2_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| {
         consolidate_enabled()
-            && std::env::var("OFFSCRIPT_SINGLE_UNIT_TIER2").as_deref() == Ok("1")
+            && std::env::var("OFFSCRIPT_SINGLE_UNIT_TIER2").as_deref() != Ok("0")
     })
+}
+
+fn single_unit_node_turns() -> u32 {
+    if single_unit_tier2_forced() {
+        SINGLE_UNIT_NODE_TURNS
+    } else {
+        SINGLE_UNIT_DEFAULT_NODE_TURNS
+    }
+}
+
+fn max_single_unit_promotions() -> u8 {
+    if single_unit_tier2_forced() {
+        MAX_SINGLE_UNIT_TIER2_PER_STORE
+    } else {
+        MAX_DEFAULT_SINGLE_UNIT_TIER2_PER_STORE
+    }
+}
+
+fn min_single_unit_warm_cells(fn_count: usize) -> usize {
+    if single_unit_tier2_forced() {
+        1
+    } else if fn_count >= 10 {
+        3
+    } else if fn_count >= 3 {
+        6
+    } else {
+        usize::MAX
+    }
 }
 
 struct PreservedFeedback {
@@ -480,9 +521,10 @@ impl BaseConsolidation {
     }
 }
 
-/// Partition sorted `batches` of `program` into balanced super-unit chunks,
-/// each within `CONSOLIDATE_CHUNK_FUNCTIONS` functions and
-/// `CONSOLIDATE_CHUNK_BYTES` source bytes (unless a single batch exceeds them).
+/// Partition sorted `batches` of `program` into deterministic balanced super-unit
+/// chunks, each within `CONSOLIDATE_CHUNK_FUNCTIONS` functions and
+/// `CONSOLIDATE_CHUNK_BYTES` source bytes (unless a single batch exceeds them),
+/// so all workers in a multi-worker server compute identical `.tier` chunk keys.
 fn plan_consolidation_chunks(program: &crate::lazy::Program, batches: &[u32]) -> Vec<Vec<u32>> {
     let mut sorted = batches.to_vec();
     sorted.sort_unstable();
@@ -596,6 +638,9 @@ pub(super) struct Queue {
     /// Preserved feedback for in-flight demand tickets (`ticket.serial`), committed
     /// into `consolidate` only on successful installation.
     in_flight_feedback: std::collections::HashMap<u64, PreservedFeedback>,
+    /// The harvested sites of each dispatched consolidation, with this Store's
+    /// own shapes, for the unit it gets (`fill_shape_words`).
+    in_flight_shapes: std::collections::HashMap<u64, Arc<crate::lookups::compact_ic::HarvestedSnapshots>>,
     /// Superseded fragmented instances waiting to retire cleanly between turns.
     retired_units: Vec<RetiredUnit>,
 }
@@ -813,7 +858,7 @@ impl Queue {
             return;
         }
         if !entry.needs_multi_consolidation()
-            && self.single_unit_promotions >= MAX_SINGLE_UNIT_TIER2_PER_STORE
+            && self.single_unit_promotions >= max_single_unit_promotions()
         {
             return;
         }
@@ -853,11 +898,14 @@ impl Queue {
     }
 
     /// Retire ready single-unit Tier-2 promotion tickets whose installed Tier-1
-    /// unit never warmed any 32-byte IC cell in linear memory (e.g. cold boot-only
-    /// 1-unit modules), avoiding wasted compiles before `ready` indices are taken.
+    /// unit did not reach the warm IC cell threshold (e.g. cold boot-only or
+    /// trivial 1-fn wrapper modules), and prioritize the hottest candidates
+    /// within the per-Store single-unit budget.
     fn retire_unwarmed_single_unit_promotions(&mut self, data: &[u8]) {
         let window = Window::get();
+        let max_promotions = max_single_unit_promotions();
         let mut drop_bases = Vec::new();
+        let mut warm_candidates: Vec<(usize, u32)> = Vec::new();
         for p in &self.pending {
             if p.origin != Origin::Consolidate || p.dispatched || !window.ready(p, self) {
                 continue;
@@ -866,14 +914,15 @@ impl Queue {
             if entry.needs_multi_consolidation() || entry.fragments.len() != 1 {
                 continue;
             }
-            if self.single_unit_promotions >= MAX_SINGLE_UNIT_TIER2_PER_STORE {
+            if self.single_unit_promotions >= max_promotions {
                 drop_bases.push(p.base);
                 continue;
             }
             let frag = &entry.fragments[0];
-            let has_warm_cell = frag.ic_layout.iter().any(|fn_layout| {
-                fn_layout.sites.iter().any(|site| {
-                    (frag.physical_data_start as usize)
+            let mut warm_cells = 0usize;
+            for fn_layout in &frag.ic_layout {
+                for site in &fn_layout.sites {
+                    let is_warm = (frag.physical_data_start as usize)
                         .checked_add(site.rel_offset as usize)
                         .and_then(|at| data.get(at..at + crate::lookups::SITE_BYTES))
                         .is_some_and(|cell| match site.kind {
@@ -888,11 +937,28 @@ impl Queue {
                             crate::lookups::compact_ic::IcSiteKind::Store => {
                                 crate::lookups::compact_ic::harvest_store_cell(cell).is_some()
                             }
-                        })
-                })
-            });
-            if !has_warm_cell {
+                        });
+                    if is_warm {
+                        warm_cells += 1;
+                    }
+                }
+            }
+            let fn_count: usize = entry
+                .batches
+                .iter()
+                .map(|&b| entry.program.batch(b as usize).map_or(0, |ids| ids.len()))
+                .sum();
+            if warm_cells < min_single_unit_warm_cells(fn_count) {
                 drop_bases.push(p.base);
+            } else {
+                warm_candidates.push((warm_cells, p.base));
+            }
+        }
+        let budget_left = usize::from(max_promotions.saturating_sub(self.single_unit_promotions));
+        if warm_candidates.len() > budget_left {
+            warm_candidates.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+            for &(_, base) in &warm_candidates[budget_left..] {
+                drop_bases.push(base);
             }
         }
         if drop_bases.is_empty() {
@@ -992,7 +1058,9 @@ pub struct TierUpRequest {
     reads: crate::tier0::read_feedback::Snapshot,
     xm_targets: Vec<crate::call_feedback::CrossModuleTarget>,
     xm_inlines: Vec<crate::spec_inline::CrossModuleInlineSource>,
-    harvested_ics: crate::lookups::compact_ic::HarvestedSnapshots,
+    harvested_ics: Arc<crate::lookups::compact_ic::HarvestedSnapshots>,
+    /// What other workers of this server had observed when they compiled.
+    peers: Option<Arc<BatchPlans>>,
     request: crate::lazy::LazyRequest,
     ids: Vec<u32>,
     batches: Vec<u32>,
@@ -1002,6 +1070,8 @@ pub struct TierUpRequest {
     /// Tiered server units can call their own runtime directly via `call rel32`.
     /// Keep the code alive on the compiler worker without borrowing any Store data.
     link_runtime: Option<wasmtime::Module>,
+    /// Replaces units that stayed hot, so this process serves for a while.
+    consolidates: bool,
     groups: Option<ModuleGroups>,
     /// Only part of a planned group is hot, and its whole unit is stored.
     whole: Option<Box<WholeGroup>>,
@@ -1285,6 +1355,7 @@ impl TierUpRequest {
             {
                 entries.object_codes().retain_module_sites(calls);
             }
+            if let Some(peers) = self.peers.take() { self.adopt_observations(&mut cache, &peers); }
             // A group's profile describes its own functions only, not a
             // clone's calls, cross-module targets, or harvested shape constants.
             let own = (!crate::spec_inline::chain::enabled()
@@ -1326,6 +1397,29 @@ impl TierUpRequest {
         flight
     }
 
+    /// Workers that promote the same functions seldom have observed quite the
+    /// same: one has taken a branch that another has not, or knows a name by
+    /// another address. Such observations are only hints. Take those of the
+    /// first worker to ask for this unit if they cover most of ours, so that
+    /// both get the same code.
+    fn adopt_observations(&mut self, cache: &mut crate::units::tier_up_cache::Identity, peers: &BatchPlans) {
+        use crate::units::tier_up_cache::Observations;
+        let markers = xm_cache_markers(&self.xm_targets, &self.xm_inlines);
+        self.request.compiled_call_targets.extend(markers.into_iter().flatten());
+        cache.bind_module_batch(&self.request, &self.plans, &Default::default(), false);
+        for marker in markers.into_iter().flatten() { self.request.compiled_call_targets.remove(&marker); }
+        let unit = cache.record_name(&self.ids, self.full_tier(), [0; 32]);
+        let own = Observations {
+            harvested: self.harvested_ics.clone(),
+            reads: std::mem::take(&mut self.reads),
+            params: std::mem::take(&mut self.request.param_feedback),
+        };
+        let shared = peers.observations(unit, own);
+        self.harvested_ics = shared.harvested.clone();
+        self.reads = shared.reads.clone();
+        self.request.param_feedback = shared.params.clone();
+    }
+
     fn compile_on_worker(
         &self,
         engine: &wasmtime::Engine,
@@ -1333,6 +1427,9 @@ impl TierUpRequest {
         native: impl FnOnce(&wasmtime::Engine, &[u8], bool) -> Result<wasmtime::Module>,
     ) -> Result<CompiledTierUp> {
         crate::load_timings::mark("tier worker start");
+        if self.consolidates && let Some(runtime) = &self.link_runtime {
+            back_runtime_with_huge_pages(runtime);
+        }
         if let Some(hit) = self.load_cached(engine) { return Ok(hit); }
         let stats = tier_stats();
         let started = stats.then(thread_cpu_ms);
@@ -1386,9 +1483,6 @@ impl TierUpRequest {
         if !ic_layout.is_empty() {
             append_ic_layout_dependency(ic_layout, &mut dependencies);
         }
-        if !self.harvested_ics.is_empty() {
-            append_harvested_shape_dependencies(&self.harvested_ics, &mut dependencies);
-        }
         let unit = Arc::new(ScriptUnit {
             cache_ownership: None,
             position_independent: true,
@@ -1418,6 +1512,45 @@ impl TierUpRequest {
             #[cfg(feature = "adaptive-codegen")]
             publish: None,
             ticket: self.ticket, module, unit, cached: false, whole: None })
+    }
+}
+
+/// The runtime's hot functions come first in its code (see
+/// `docs/runtime-layout-training.md`) and take a little over 2 MiB.
+const HOT_RUNTIME_BYTES: usize = 4 << 20;
+
+/// Put the hot part of the runtime on huge pages, once per process. Requests
+/// spread over hundreds of its 4 KiB pages, far more than the instruction TLB
+/// holds. This costs private memory, so only do it for a process that keeps
+/// running the same code, and it takes milliseconds, so only on a compiler
+/// thread. `OFFSCRIPT_HUGE_RUNTIME=0` turns it off.
+fn back_runtime_with_huge_pages(runtime: &wasmtime::Module) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        if std::env::var_os("OFFSCRIPT_HUGE_RUNTIME").is_some_and(|value| value == "0") { return; }
+        let started = std::time::Instant::now();
+        let bytes = runtime.offscript_use_huge_pages(HOT_RUNTIME_BYTES);
+        if tier_stats() {
+            eprintln!("offscript-tier-huge-runtime: {}", serde_json::json!({
+                "bytes": bytes, "ms": started.elapsed().as_secs_f64() * 1000.0}));
+        }
+    });
+}
+
+/// Units have some 15 MiB of code in a large application.
+const HUGE_UNIT_BYTES: usize = 32 << 20;
+
+/// Put the code of units on huge pages, for the same reason and on the same
+/// terms as the runtime's. Units keep coming, so this is called repeatedly, and
+/// each time it only looks at the pieces that changed. `OFFSCRIPT_HUGE_UNITS=0`
+/// turns it off.
+fn back_units_with_huge_pages(engine: &wasmtime::Engine) {
+    if std::env::var_os("OFFSCRIPT_HUGE_UNITS").is_some_and(|value| value == "0") { return; }
+    let started = std::time::Instant::now();
+    let bytes = engine.offscript_use_huge_pages(HUGE_UNIT_BYTES);
+    if tier_stats() {
+        eprintln!("offscript-tier-huge-units: {}", serde_json::json!({
+            "bytes": bytes, "ms": started.elapsed().as_secs_f64() * 1000.0}));
     }
 }
 
@@ -1469,12 +1602,7 @@ fn xm_cache_markers(
     Some(markers)
 }
 
-const HARVESTED_SHAPE_DEP_MASK: u32 = 0xffff_ffc0;
-const HARVESTED_SHAPE_DEP_TAG: u32 = 0x8000_0000;
 const IC_LAYOUT_DEP_TAG: u32 = 0x8000_0040;
-const HARVESTED_GETTER_DEP_TAG: u32 = 0x8000_0080;
-const HARVESTED_PROTO_DATA_DEP_TAG: u32 = 0x8000_00c0;
-const HARVESTED_ABSENT_DEP_TAG: u32 = 0x8000_0100;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum HarvestedDepKind {
@@ -1484,11 +1612,9 @@ enum HarvestedDepKind {
     Absent,
 }
 
-fn is_harvested_shape_dep(offset: u32) -> bool {
-    matches!(
-        offset & HARVESTED_SHAPE_DEP_MASK,
-        HARVESTED_SHAPE_DEP_TAG | HARVESTED_GETTER_DEP_TAG | HARVESTED_PROTO_DATA_DEP_TAG
-    ) || offset == HARVESTED_ABSENT_DEP_TAG
+fn harvested_kind_tag(kind: crate::lookups::compact_ic::HarvestedKind) -> u8 {
+    use crate::lookups::compact_ic::HarvestedKind::*;
+    match kind { OwnData => 1, OwnGetter => 2, ProtoData => 3, ProtoGetter => 4 }
 }
 
 fn append_ic_layout_dependency(
@@ -1516,6 +1642,14 @@ fn append_ic_layout_dependency(
             payload.push(kind_tag);
             payload.extend_from_slice(&name_len.to_le_bytes());
             payload.extend_from_slice(&site.name_bytes);
+            let Some((words, form)) = site.constant else {
+                payload.push(0);
+                continue;
+            };
+            payload.push(harvested_kind_tag(form.kind));
+            payload.extend_from_slice(&words.to_le_bytes());
+            // Slots are below 64.
+            payload.extend_from_slice(&[u8::from(form.root), form.slot1 as u8, form.slot2.map_or(u8::MAX, |slot| slot as u8)]);
         }
     }
     dependencies.push((IC_LAYOUT_DEP_TAG, payload));
@@ -1552,15 +1686,60 @@ fn decode_ic_layout_dependencies(
             let name_len = u16::from_le_bytes([shdr[5], shdr[6]]) as usize;
             let Some(name_bytes) = payload.get(cur..cur + name_len) else { return Vec::new() };
             cur += name_len;
+            let Some(&tag) = payload.get(cur) else { return Vec::new() };
+            cur += 1;
+            let constant = if tag == 0 { None } else {
+                use crate::lookups::compact_ic::HarvestedKind::*;
+                let Some(&[a, b, c, d, root, slot1, slot2]) = payload.get(cur..cur + 7) else { return Vec::new() };
+                cur += 7;
+                let Some(kind) = [OwnData, OwnGetter, ProtoData, ProtoGetter].into_iter()
+                    .find(|&kind| harvested_kind_tag(kind) == tag) else { return Vec::new() };
+                Some((u32::from_le_bytes([a, b, c, d]), crate::lookups::compact_ic::SiteForm {
+                    kind, root: root != 0, slot1: slot1.into(), slot2: (slot2 != u8::MAX).then_some(slot2.into()),
+                }))
+            };
             sites.push(crate::lookups::compact_ic::RecordedIcSite {
                 rel_offset,
                 kind,
                 name_bytes: name_bytes.to_vec(),
+                constant,
             });
         }
         out.push(crate::lookups::compact_ic::FunctionIcLayout { local_id, sites });
     }
     out
+}
+
+/// Give the sites of a unit that this Store has just linked, at `start`, the
+/// shapes for which it has itself seen the property where the code looks. The
+/// others keep `NO_SHAPE`: their constant path never runs, and the site works
+/// from its cell as in Tier 1. So it does not matter whose unit it is, or what
+/// the worker that compiled it had observed.
+fn fill_shape_words(
+    data: &mut [u8],
+    start: u32,
+    layout: &[crate::lookups::compact_ic::FunctionIcLayout],
+    shapes: &crate::lookups::compact_ic::HarvestedSnapshots,
+) -> usize {
+    let mut filled = 0;
+    for function in layout {
+        let Some(own) = shapes.get(&function.local_id) else { continue };
+        let mut seen = std::collections::BTreeMap::<_, u16>::new();
+        for site in &function.sites {
+            let occurrence = seen.entry((site.kind, site.name_bytes.as_slice())).or_default();
+            let key = (site.kind, site.name_bytes.clone(), *occurrence);
+            *occurrence = occurrence.saturating_add(1);
+            let Some((words, form)) = site.constant else { continue };
+            let Some(own) = own.get(&key).filter(|own| own.form() == form) else { continue };
+            let at = start as usize + words as usize;
+            let Some(cells) = data.get_mut(at..at + 8) else { continue };
+            for (cell, word) in cells.chunks_exact_mut(4).zip(own.words()) {
+                cell.copy_from_slice(&word.to_le_bytes());
+            }
+            filled += 1;
+        }
+    }
+    filled
 }
 
 /// Encode 160 bits of SHA-256 over `harvested_ics` into 8 disjoint `u32`
@@ -1574,7 +1753,7 @@ fn harvested_ic_cache_markers(
     }
     use sha2::{Digest, Sha256};
     let mut digest = Sha256::new();
-    digest.update(b"offscript-harvested-ics-v2\0");
+    digest.update(b"offscript-harvested-ics-v3\0");
     digest.update((harvested_ics.len() as u32).to_le_bytes());
     for (&fn_id, sites) in harvested_ics {
         digest.update(fn_id.to_le_bytes());
@@ -1585,27 +1764,13 @@ fn harvested_ic_cache_markers(
                 crate::lookups::compact_ic::IcSiteKind::Store => 2u8,
                 crate::lookups::compact_ic::IcSiteKind::Method => 3u8,
             };
-            let h_kind_tag = match own.kind {
-                crate::lookups::compact_ic::HarvestedKind::OwnData => 0u8,
-                crate::lookups::compact_ic::HarvestedKind::OwnGetter => 1u8,
-                crate::lookups::compact_ic::HarvestedKind::ProtoData => 2u8,
-                crate::lookups::compact_ic::HarvestedKind::ProtoGetter => 3u8,
-            };
-            digest.update([kind_tag, h_kind_tag]);
+            let form = own.form();
+            digest.update([kind_tag, harvested_kind_tag(form.kind), u8::from(form.root)]);
             digest.update(occ.to_le_bytes());
             digest.update((name_bytes.len() as u32).to_le_bytes());
             digest.update(name_bytes.as_slice());
-            digest.update(own.shape1.to_le_bytes());
-            digest.update(own.slot1.to_le_bytes());
-            digest.update(own.key_offset.to_le_bytes());
-            match own.shape2 {
-                Some((s2, sl2)) => {
-                    digest.update([1u8]);
-                    digest.update(s2.to_le_bytes());
-                    digest.update(sl2.to_le_bytes());
-                }
-                None => digest.update([0u8]),
-            }
+            digest.update(form.slot1.to_le_bytes());
+            digest.update(form.slot2.unwrap_or(-1).to_le_bytes());
         }
     }
     let bytes: [u8; 32] = digest.finalize().into();
@@ -1662,57 +1827,6 @@ fn harvested_own_dep_checks(
             }),
         ],
     }
-}
-
-fn append_harvested_shape_dependencies(
-    harvested_ics: &crate::lookups::compact_ic::HarvestedSnapshots,
-    dependencies: &mut Vec<(u32, Vec<u8>)>,
-) {
-    let mut seen = std::collections::BTreeSet::<(HarvestedDepKind, i32, u32, u32)>::new();
-    for sites in harvested_ics.values() {
-        for ((_kind, name_bytes, _occ), own) in sites {
-            for check in harvested_own_dep_checks(*own).into_iter().flatten() {
-                let (dep_kind, shape_word, slot_u32, key_offset) = check;
-                if slot_u32 >= 64 || !seen.insert(check) {
-                    continue;
-                }
-                let tag = match dep_kind {
-                    HarvestedDepKind::OwnData => HARVESTED_SHAPE_DEP_TAG | (slot_u32 & 0x3f),
-                    HarvestedDepKind::Getter => HARVESTED_GETTER_DEP_TAG | (slot_u32 & 0x3f),
-                    HarvestedDepKind::ProtoData => HARVESTED_PROTO_DATA_DEP_TAG | (slot_u32 & 0x3f),
-                    HarvestedDepKind::Absent => HARVESTED_ABSENT_DEP_TAG,
-                };
-                let mut payload = Vec::with_capacity(8 + name_bytes.len());
-                payload.extend_from_slice(&shape_word.to_le_bytes());
-                payload.extend_from_slice(&key_offset.to_le_bytes());
-                payload.extend_from_slice(name_bytes);
-                dependencies.push((tag, payload));
-            }
-        }
-    }
-}
-
-fn decode_harvested_shape_dep(
-    offset: u32,
-    payload: &[u8],
-) -> Option<(HarvestedDepKind, i32, u32, u32, &[u8])> {
-    if payload.len() < 8 {
-        return None;
-    }
-    let (dep_kind, slot) = if offset == HARVESTED_ABSENT_DEP_TAG {
-        (HarvestedDepKind::Absent, 0)
-    } else {
-        let kind = match offset & HARVESTED_SHAPE_DEP_MASK {
-            HARVESTED_SHAPE_DEP_TAG => HarvestedDepKind::OwnData,
-            HARVESTED_GETTER_DEP_TAG => HarvestedDepKind::Getter,
-            HARVESTED_PROTO_DATA_DEP_TAG => HarvestedDepKind::ProtoData,
-            _ => return None,
-        };
-        (kind, offset & 0x3f)
-    };
-    let shape_word = i32::from_le_bytes(payload[0..4].try_into().ok()?);
-    let key_offset = u32::from_le_bytes(payload[4..8].try_into().ok()?);
-    Some((dep_kind, shape_word, slot, key_offset, &payload[8..]))
 }
 
 /// Evaluate a batch of `(dep_kind, shape_word, slot, key_offset)` checks in a
@@ -1902,18 +2016,6 @@ fn valid_harvested_shape_set<T: crate::embedding::Host>(
 /// Verify that every baked `(dep_kind, shape_word, slot, key_offset)` in a
 /// consolidated Tier-2 unit matches an actual `PropertyShape` in the target
 /// Store's `fs_property_shape_hints` table.
-fn validate_harvested_shapes<T: crate::embedding::Host>(
-    store: &mut wasmtime::StoreContextMut<'_, T>,
-    runtime: wasmtime::Instance,
-    checks: &[(HarvestedDepKind, i32, u32, u32)],
-) -> Result<bool> {
-    if checks.is_empty() {
-        return Ok(true);
-    }
-    let valid = valid_harvested_shape_set(store, runtime, checks)?;
-    Ok(checks.iter().all(|c| valid.contains(c)))
-}
-
 /// `OFFSCRIPT_TIER_STATS=1`: one line per tier-up compile and install.
 pub(super) fn tier_stats() -> bool {
     static STATS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -1988,6 +2090,7 @@ pub fn enable_background_tier_up<T: crate::embedding::Host>(
         consolidate: Default::default(),
         single_unit_promotions: 0,
         in_flight_feedback: Default::default(),
+        in_flight_shapes: Default::default(),
         retired_units: Vec::new(),
         acknowledge,
         pending: Vec::new(),
@@ -2928,7 +3031,8 @@ fn take_requests<T: crate::embedding::Host>(
             plans, reads,
             xm_targets,
             xm_inlines,
-            harvested_ics,
+            harvested_ics: Arc::new(harvested_ics),
+            peers: queue.plans.clone().filter(|_| worker_cache && !pending.cache_rejected),
             whole,
             replay_digest,
             ticket: pending.ticket,
@@ -2942,6 +3046,7 @@ fn take_requests<T: crate::embedding::Host>(
             cache: index.map(|index| index.identity.clone()),
             worker_cache,
             link_runtime: link_runtime.clone(),
+            consolidates: pending.origin == Origin::Consolidate,
             groups,
             #[cfg(feature = "adaptive-codegen")]
             learn,
@@ -2991,7 +3096,8 @@ fn take_requests<T: crate::embedding::Host>(
                 if request.harvested_ics.is_empty() {
                     continue;
                 }
-                for sites in request.harvested_ics.values_mut() {
+                let harvested = Arc::make_mut(&mut request.harvested_ics);
+                for sites in harvested.values_mut() {
                     sites.retain(|_, own| {
                         let checks = harvested_own_dep_checks(*own);
                         let mut any = false;
@@ -3004,8 +3110,12 @@ fn take_requests<T: crate::embedding::Host>(
                         any
                     });
                 }
-                request.harvested_ics.retain(|_, sites| !sites.is_empty());
+                harvested.retain(|_, sites| !sites.is_empty());
             }
+        }
+        let queue = store.data_mut().offscript_mut().dynamic.as_mut().unwrap().background.as_mut().unwrap();
+        for request in requests.iter().filter(|request| !request.harvested_ics.is_empty()) {
+            queue.in_flight_shapes.insert(request.ticket.serial, request.harvested_ics.clone());
         }
     }
     // Resolve the already-published scalar proof once per distinct installed
@@ -3124,6 +3234,7 @@ pub fn cancel_tier_up<T: crate::embedding::Host>(
     };
     if let Some(manual) = &mut queue.manual { manual.cancel(ticket); }
     queue.in_flight_feedback.remove(&ticket.serial);
+    queue.in_flight_shapes.remove(&ticket.serial);
     let pending = queue.pending.remove(index);
     if pending.origin == Origin::Consolidate {
         return true;
@@ -3161,6 +3272,7 @@ pub(super) fn release_tier_up<T: crate::embedding::Host>(
     let Some(index) = queue.pending.iter().position(|p| p.ticket == ticket) else { return false };
     if let Some(manual) = &mut queue.manual { manual.cancel(ticket); }
     queue.in_flight_feedback.remove(&ticket.serial);
+    queue.in_flight_shapes.remove(&ticket.serial);
     // Keep FIFO dispatch order for the remaining requests.
     queue.pending.remove(index);
     true
@@ -3509,39 +3621,17 @@ pub fn install_tier_up<T: crate::embedding::Host>(
     // Like synchronous lazy compilation, this only publishes future entries.
     // Active tier-0 register windows and suspended continuations are untouched.
     if compiled.cached {
-        // A stored batch may embed canonical-name offsets or harvested Tier-2
-        // constant PropertyShape IDs this store assigned differently: verify
-        // both before linking, or compile it afresh for this Store.
+        // A stored batch may embed canonical-name offsets that this store
+        // assigned differently: verify them before linking, or compile it
+        // afresh for this Store.
         let memory = runtime.get_cached_memory(&mut store, export_key!("memory")).context("runtime memory")?;
-        let mut name_deps = Vec::with_capacity(compiled.unit.dependencies.len());
-        let mut shape_deps = Vec::new();
-        let mut malformed_shape_dep = false;
-        for (offset, text) in &compiled.unit.dependencies {
-            if *offset == IC_LAYOUT_DEP_TAG {
-                continue;
-            }
-            if is_harvested_shape_dep(*offset) {
-                if let Some((dep_kind, shape_word, slot, key_offset, name_bytes)) =
-                    decode_harvested_shape_dep(*offset, text)
-                {
-                    name_deps.push((key_offset, name_bytes));
-                    shape_deps.push((dep_kind, shape_word, slot, key_offset));
-                } else {
-                    malformed_shape_dep = true;
-                    break;
-                }
-            } else {
-                name_deps.push((*offset, text.as_slice()));
-            }
-        }
+        let name_deps = compiled.unit.dependencies.iter().filter(|(offset, _)| *offset != IC_LAYOUT_DEP_TAG)
+            .map(|(offset, text)| (*offset, text.as_slice()));
         let fits = match &compiled.whole {
             Some(whole) => whole_unit_fits(&mut store, runtime, memory, compiled.ticket, whole)?,
             None => true,
         };
-        let valid = !malformed_shape_dep
-            && fits
-            && validate_native_names(&mut store, runtime, memory, std::iter::empty(), name_deps.into_iter())?
-            && (shape_deps.is_empty() || validate_harvested_shapes(&mut store, runtime, &shape_deps)?);
+        let valid = fits && validate_native_names(&mut store, runtime, memory, std::iter::empty(), name_deps)?;
         if !valid {
             let queue = store.data_mut().offscript_mut().dynamic.as_mut().unwrap().background.as_mut().unwrap();
             if let Some(pending) = queue.pending.iter_mut().find(|p| p.ticket == compiled.ticket) {
@@ -3604,6 +3694,15 @@ pub fn install_tier_up<T: crate::embedding::Host>(
     }
     let stats = tier_stats().then(thread_cpu_ms);
     let entry = link_tier_up_unit(&mut store, &compiled.unit, &compiled.module, base)?;
+    let known_shapes = {
+        let memory = runtime.get_cached_memory(&mut store, export_key!("memory")).context("runtime memory")?;
+        let (data, host) = memory.data_and_store_mut(&mut store);
+        let queue = host.offscript_mut().dynamic.as_mut().unwrap().background.as_mut().unwrap();
+        queue.in_flight_shapes.remove(&compiled.ticket.serial)
+            .map_or(0, |shapes| fill_shape_words(data, unit_physical_data_start, &compiled_ic_layout, &shapes))
+    };
+    #[cfg(test)]
+    TEST_KNOWN_SHAPES.with(|n| n.set(known_shapes));
     let mut preseeded_ic_cells = 0usize;
     if is_consolidate && !compiled_ic_layout.is_empty() {
         let memory = runtime.get_cached_memory(&mut store, export_key!("memory")).context("runtime memory")?;
@@ -3693,7 +3792,7 @@ pub fn install_tier_up<T: crate::embedding::Host>(
         let generated = store.data().offscript().dynamic.as_ref().unwrap().eval_key(base).is_some();
         eprintln!("offscript-tier-up-install: {}", serde_json::json!({
             "ticket": compiled.ticket.serial, "base": base, "module": module, "generated": generated, "link_ms": linked, "run_ms": thread_cpu_ms() - started - linked,
-            "data": compiled.unit.data.len(), "names": compiled.unit.names.len(),
+            "data": compiled.unit.data.len(), "names": compiled.unit.names.len(), "shapes": known_shapes,
             "since_open_ms": opened_at.map_or(0., |at| at.elapsed().as_secs_f64() * 1e3), "cached": compiled.cached,
         }));
     }
@@ -8185,9 +8284,45 @@ function isoCall(fn, x) { var result = fn(x, 1); return result; }\nvar t = 0;\nf
         );
     }
 
+    #[test]
+    fn a_store_fills_only_the_shapes_it_has_seen_itself() {
+        use crate::lookups::compact_ic::{FunctionIcLayout, HarvestedKind, HarvestedOwn, IcSiteKind, NO_SHAPE, RecordedIcSite};
+        let own = |kind, shape1, slot1, shape2| HarvestedOwn { kind, shape1, slot1, shape2, key_offset: 4 };
+        let data = own(HarvestedKind::OwnData, 40, 3, Some((41, 2)));
+        let proto = own(HarvestedKind::ProtoData, 1, 5, Some((60, 5)));
+        let site = |name: &[u8], at: u32, seen: Option<HarvestedOwn>| RecordedIcSite {
+            rel_offset: 32 * at, kind: IcSiteKind::Read, name_bytes: name.to_vec(),
+            constant: seen.map(|own| (64 + 8 * at, own.form())),
+        };
+        let layout = vec![FunctionIcLayout { local_id: 7, sites: vec![
+            site(b"a\0", 0, Some(data)), site(b"a\0", 1, None), site(b"a\0", 2, Some(data)),
+            site(b"b\0", 3, Some(proto)), site(b"c\0", 4, Some(data)),
+        ] }];
+        let mut dependencies = Vec::new();
+        append_ic_layout_dependency(&layout, &mut dependencies);
+        assert_eq!(decode_ic_layout_dependencies(&dependencies), layout);
+
+        // Another worker's shapes: the first `a` in the same places, the third
+        // in another one, `b` alike, and `c` not at all.
+        let key = |name: &[u8], occurrence| (IcSiteKind::Read, name.to_vec(), occurrence);
+        let shapes = [(7, [
+            (key(b"a\0", 0), own(HarvestedKind::OwnData, 90, 3, Some((91, 2)))),
+            (key(b"a\0", 1), own(HarvestedKind::OwnData, 92, 3, None)),
+            (key(b"a\0", 2), own(HarvestedKind::OwnData, 93, 4, Some((94, 2)))),
+            (key(b"b\0", 0), own(HarvestedKind::ProtoData, 1, 5, Some((95, 5)))),
+        ].into())].into();
+        let start = 16;
+        let mut memory = vec![0; start + 64 + 5 * 8];
+        for word in memory[start + 64..].chunks_exact_mut(4) { word.copy_from_slice(&NO_SHAPE.to_le_bytes()); }
+        assert_eq!(fill_shape_words(&mut memory, start as u32, &layout, &shapes), 2);
+        let words: Vec<i32> = memory[start + 64..].chunks_exact(4).map(|w| i32::from_le_bytes(w.try_into().unwrap())).collect();
+        assert_eq!(words, [90, 91, NO_SHAPE, NO_SHAPE, NO_SHAPE, NO_SHAPE, 1, 95, NO_SHAPE, NO_SHAPE]);
+        assert!(memory[..start + 64].iter().all(|&byte| byte == 0));
+    }
+
     #[cfg(feature = "http")]
     #[test]
-    fn wave9b_cached_consolidated_harvested_ic_shares_and_rejects_diverged_shapes() {
+    fn workers_with_other_shapes_share_consolidated_units() {
         use crate::units::tier_up_cache::TEST_STORE;
         if !crate::dynamic::tiered_modules()
             || !consolidate_enabled()
@@ -8231,40 +8366,7 @@ function isoCall(fn, x) { var result = fn(x, 1); return result; }\nvar t = 0;\nf
             crate::units::on_compiler_thread(|| {
                 TEST_STORE.with(|slot| *slot.borrow_mut() = Some((directory.clone(), "esm".into())));
                 let key = request.prepare_worker_cache(&engine);
-                let saw_const_ic = Arc::new(std::sync::atomic::AtomicBool::new(false));
-                let flag = saw_const_ic.clone();
-                let check_harvested = !request.harvested_ics.is_empty();
-                let expected_consts: Vec<String> = request
-                    .harvested_ics
-                    .values()
-                    .flat_map(|m| m.values())
-                    .map(|h| format!("i32.const {}", h.shape1))
-                    .collect();
-                let result = request
-                    .compile_on_worker(&engine, None, move |eng, wasm, full| {
-                        if !expected_consts.is_empty() {
-                            let wat = wasmprinter::print_bytes(wasm)?;
-                            for body in wat.split("\n  (func ") {
-                                let header = body.lines().next().unwrap_or("");
-                                let adaptive_pos = body.find("offset=24").unwrap_or(usize::MAX);
-                                if header.contains("fragAccumulate")
-                                    && expected_consts
-                                        .iter()
-                                        .any(|w| body.find(w.as_str()).is_some_and(|p| p < adaptive_pos))
-                                {
-                                    flag.store(true, std::sync::atomic::Ordering::Relaxed);
-                                }
-                            }
-                        }
-                        crate::units::script_module(eng, wasm, full)
-                    })
-                    .unwrap();
-                if check_harvested && !result.cached {
-                    assert!(
-                        saw_const_ic.load(std::sync::atomic::Ordering::Relaxed),
-                        "consolidated Tier-2 unit with worker_cache=true must bake zero-memory-load constant Read & Store ICs"
-                    );
-                }
+                let result = request.compile_on_worker(&engine, None, crate::units::script_module).unwrap();
                 TEST_STORE.with(|slot| *slot.borrow_mut() = None);
                 Ok((key, result))
             })
@@ -8305,7 +8407,7 @@ function isoCall(fn, x) { var result = fn(x, 1); return result; }\nvar t = 0;\nf
 
         // Worker 1: cold `.tier` cache. Promotes 2 fragments separately, warms Read + Store ICs,
         // and compiles consolidated Tier-2 super-unit with `worker_cache = true`, `link_runtime`,
-        // and `HarvestedOwn` constant Read + Store ICs.
+        // and constant Read + Store paths.
         let mut store1 = launch_worker(false);
         turn(
             &mut store1,
@@ -8355,16 +8457,13 @@ function isoCall(fn, x) { var result = fn(x, 1); return result; }\nvar t = 0;\nf
         );
         let (cons1_key, cons1_compiled) = compile_on_cache(&mut store1, &mut cons1_reqs[0]);
         assert!(!cons1_compiled.cached);
-        let saved_w1_module = cons1_compiled.module.clone();
-        let saved_w1_unit = cons1_compiled.unit.clone();
-        assert!(
-            saved_w1_unit
-                .dependencies
-                .iter()
-                .any(|(off, _)| (*off & HARVESTED_SHAPE_DEP_MASK) == HARVESTED_SHAPE_DEP_TAG),
-            "compiled Tier-2 ScriptUnit must persist HARVESTED_SHAPE_DEP_TAG dependencies in .tier"
-        );
+        let layout = decode_ic_layout_dependencies(&cons1_compiled.unit.dependencies);
+        let constant = layout.iter().flat_map(|f| &f.sites).filter(|site| site.constant.is_some()).count();
+        assert!(constant >= 4, "{constant} sites with a constant path");
+        assert!(cons1_reqs[0].harvested_ics.values().flat_map(|m| m.values()).any(|own| own.shape2.is_some()));
         assert!(install_tier_up(&mut store1, cons1_compiled).unwrap());
+        let known = || TEST_KNOWN_SHAPES.with(std::cell::Cell::get);
+        assert_eq!(known(), constant);
         turn(
             &mut store1,
             "
@@ -8415,16 +8514,14 @@ function isoCall(fn, x) { var result = fn(x, 1); return result; }\nvar t = 0;\nf
         assert_eq!(cons1_key, cons2_key, "Workers 1 and 2 with deterministic shapes must produce identical .tier cache keys");
         assert!(cons2_compiled.cached, "Worker 2 consolidated Tier-2 super-unit must hit Worker 1's .tier cache");
         assert!(install_tier_up(&mut store2, cons2_compiled).unwrap());
+        assert_eq!(known(), constant);
         turn(
             &mut store2,
             "sink.count = 0; if (fragAccumulate(bimodal, sink) !== 14 || fragBonus(sink, 3) !== 43 || sink.last !== 43) throw new Error('w2 post');",
         );
 
-        // Worker 3: diverged startup shapes (`__diverge` shifts PropertyShape IDs before `bimodal` & `sink`).
-        // Verify BOTH:
-        // (a) `harvested_ic_cache_markers` produces a disjoint cache key from Worker 1, AND
-        // (b) `validate_harvested_shapes` rejects Worker 1's `.tier` unit (`Ok(false)`), sets
-        //     `cache_rejected = true`, and recompiles Store 3's valid consolidated super-unit!
+        // Worker 3: other shapes at startup (`__diverge` shifts the ids of those of `bimodal` & `sink`).
+        // It still gets Worker 1's code, with its own shapes.
         let mut store3 = launch_worker(true);
         turn(
             &mut store3,
@@ -8447,37 +8544,15 @@ function isoCall(fn, x) { var result = fn(x, 1); return result; }\nvar t = 0;\nf
         trigger_consolidate(&mut store3);
         let mut cons3_reqs = take_tier_up_requests(&mut store3).unwrap();
         assert_eq!(cons3_reqs.len(), 1);
-        let engine3 = store3.engine().clone();
-        let cons3_key = crate::units::on_compiler_thread(|| {
-            TEST_STORE.with(|slot| *slot.borrow_mut() = Some((directory.clone(), "esm".into())));
-            let k = cons3_reqs[0].prepare_worker_cache(&engine3);
-            TEST_STORE.with(|slot| *slot.borrow_mut() = None);
-            Ok(k)
-        })
-        .unwrap();
-        assert_ne!(
-            cons1_key, cons3_key,
-            "diverged shapes must hash to a distinct .tier cache key via harvested_ic_cache_markers"
-        );
-        let forged_stale_hit = CompiledTierUp {
-            #[cfg(feature = "adaptive-codegen")]
-            publish: None,
-            ticket: cons3_reqs[0].ticket,
-            module: saved_w1_module,
-            unit: saved_w1_unit,
-            cached: true,
-            whole: None,
-        };
-        assert!(
-            !install_tier_up(&mut store3, forged_stale_hit).unwrap(),
-            "validate_harvested_shapes must reject a cached Tier-2 unit whose baked shape IDs point to diverged PropertyShapes"
-        );
-        let mut cons3_retry = take_tier_up_requests(&mut store3).unwrap();
-        assert_eq!(cons3_retry.len(), 1, "rejected cached consolidation ticket must re-dispatch cleanly");
-        assert!(!cons3_retry[0].cached);
-        let (_, cons3_recompiled) = compile_on_cache(&mut store3, &mut cons3_retry[0]);
-        assert!(!cons3_recompiled.cached);
-        assert!(install_tier_up(&mut store3, cons3_recompiled).unwrap());
+        let shapes = |request: &TierUpRequest| request.harvested_ics.values()
+            .flat_map(|sites| sites.values().map(|own| own.shape1)).collect::<Vec<_>>();
+        assert_eq!(shapes(&cons1_reqs[0]).len(), shapes(&cons3_reqs[0]).len());
+        assert_ne!(shapes(&cons1_reqs[0]), shapes(&cons3_reqs[0]));
+        let (cons3_key, cons3_compiled) = compile_on_cache(&mut store3, &mut cons3_reqs[0]);
+        assert_eq!(cons1_key, cons3_key);
+        assert!(cons3_compiled.cached);
+        assert!(install_tier_up(&mut store3, cons3_compiled).unwrap());
+        assert_eq!(known(), constant);
         turn(
             &mut store3,
             "sink.count = 0; if (fragAccumulate(bimodal, sink) !== 14 || fragBonus(sink, 3) !== 43 || sink.last !== 43) throw new Error('w3 post');",
