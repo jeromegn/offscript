@@ -1528,6 +1528,10 @@ pub fn runtime_config() -> Config {
         // request: those that run boundedly omit their entry epoch check, and
         // small frames check the stack limit in one comparison.
         .offscript_light_entries(true)
+        // Object accesses are relative to the `gs` segment base where the host
+        // has one to spare, so that compiled code neither loads the heap's
+        // base nor keeps a register for it (docs/gc-heap-segment.md).
+        .offscript_gc_heap_segment(std::env::var("OFFSCRIPT_GC_SEGMENT").as_deref() != Ok("0"))
         // Units compiled while their script waits (inline scripts, `eval`,
         // `Function`: `units::quick_module`) compile quickly
         // (docs/compiler-throughput.md).
