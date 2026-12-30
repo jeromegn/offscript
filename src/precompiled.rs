@@ -758,10 +758,12 @@ fn compile_artifact(
         not(feature = "embed-precompiled-runtimes")
     )))]
     let _ = train_options;
-    let _ = runtime;
     wasmtime::CodeBuilder::new(engine)
         .wasm_binary(wasm, None)
-        .and_then(|builder| builder.offscript_quick(quick).compile_module_serialized())
+        .and_then(|builder| {
+            builder.offscript_quick(quick).offscript_assign_type_ids(runtime.is_some());
+            builder.compile_module_serialized()
+        })
         .map_err(|e| anyhow::anyhow!("{e:#}"))
 }
 

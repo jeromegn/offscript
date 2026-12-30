@@ -324,7 +324,9 @@ pub fn precompile_program_with_heap(
         config.gc_heap_initial_size(heap);
     }
     let engine = Engine::new(&config).map_err(|e| anyhow::anyhow!("{e:#}"))?;
+    let types = crate::units::hold_runtime_types(&engine, wasm);
     let main = engine.precompile_module(wasm).map_err(|e| anyhow::anyhow!("{e:#}"))?;
+    drop(types);
     let mut images = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let mut adapters = std::collections::HashSet::new();

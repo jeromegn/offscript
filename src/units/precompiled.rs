@@ -73,6 +73,14 @@ pub(crate) fn precompile_distribution_with_options(
                 &format!("{stem}.manifest"),
                 &postcard::to_allocvec(&*runtime.manifest)?,
             )?;
+            // Compile the entries and the shell for the runtime's type indices.
+            // They may load first, and the runtime cannot change them then
+            // (docs/type-indices.md).
+            let mut builder = wasmtime::CodeBuilder::new(engine);
+            let _type_ids = builder
+                .wasm_binary(image.as_ref(), None)
+                .and_then(|builder| builder.offscript_hold_type_ids())
+                .map_err(|error| anyhow::anyhow!("{error:#}"))?;
             crate::precompiled::publish_module(
                 engine,
                 files,

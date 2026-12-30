@@ -334,6 +334,41 @@ pub fn runtime_id(module: &wasmtime::Module) -> Option<String> {
     })
 }
 
+/// Give the types of the runtime that `wasm` links to their indices while
+/// `wasm` is compiled, unless `engine` has a runtime. The unit then has the
+/// runtime's indices as constants, and can load before it. Otherwise the
+/// unit's types would get other indices first, and the engine would refuse
+/// the packaged runtime (docs/type-indices.md).
+pub(crate) fn hold_runtime_types(engine: &wasmtime::Engine, wasm: &[u8]) -> Option<wasmtime::OffscriptTypeIds> {
+    if engine.offscript_has_type_ids() { return None; }
+    let id = wasmparser::Parser::new(0).parse_all(wasm).find_map(|payload| match payload {
+        Ok(wasmparser::Payload::ImportSection(imports)) => Some(imports),
+        _ => None,
+    })?.into_imports().find_map(|import| import.ok()?.module.strip_prefix(IMPORT_NAMESPACE))?;
+    let built = || BUILT.lock().unwrap_or_else(|error| error.into_inner()).as_ref()?
+        .values().find_map(|slot| slot.get()?.as_ref().ok().filter(|built| built.manifest.id == id).cloned());
+    let runtime = match built() {
+        Some(built) => built.wasm.read(true, built.manifest.wasm_check).ok()?,
+        None => script_runtime_candidates(None, false).into_iter()
+            .chain([http_guest_options()]).flatten()
+            .find_map(|options| load(Variant::Script, options, true).filter(|(runtime, _)| runtime.manifest.id == id))?.0.wasm,
+    };
+    wasmtime::CodeBuilder::new(engine).wasm_binary(&runtime, None).ok()?.offscript_hold_type_ids().ok()?
+}
+
+fn http_guest_options() -> Option<crate::JavascriptOptions> {
+    #[cfg(feature = "http")]
+    return Some(crate::http::guest::runtime_options());
+    #[cfg(not(feature = "http"))]
+    None
+}
+
+/// `Module::new` for a unit, which its runtime need not precede.
+pub(crate) fn compile_native(engine: &wasmtime::Engine, wasm: &[u8]) -> wasmtime::Result<wasmtime::Module> {
+    let _types = hold_runtime_types(engine, wasm);
+    wasmtime::Module::new(engine, wasm)
+}
+
 fn fnv(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
         (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
@@ -7048,7 +7083,7 @@ pub(crate) fn native_program_module(
     let artifact = crate::timings::time("native TypeScript prepare", || {
         crate::compile_native_with_link(source, linked, seed)
     })?;
-    let module = crate::timings::time("Wasmtime compile", || wasmtime::Module::new(engine, &artifact.wasm))
+    let module = crate::timings::time("Wasmtime compile", || compile_native(engine, &artifact.wasm))
         .map_err(|error| anyhow::anyhow!("{error:#}"))?;
     if let (Some(files), Some(name)) = (&files, name(linked)) {
         if let Ok(bytes) = crate::timings::time("native TypeScript serialize", || module.serialize()) {
@@ -7124,7 +7159,7 @@ pub fn prepare_tier0_entry(engine: &wasmtime::Engine, runtime: &Runtime, full: b
 pub fn script_module(engine: &wasmtime::Engine, wasm: &[u8], full: bool) -> Result<wasmtime::Module> {
     if !full { return quick_module_with_cache(engine, wasm, true); }
     if let Some(module) = script_record::module(engine, wasm, true)? { return Ok(module); }
-    wasmtime::Module::new(engine, wasm).map_err(|error| anyhow::anyhow!("{error:#}"))
+    compile_native(engine, wasm).map_err(|error| anyhow::anyhow!("{error:#}"))
 }
 
 /// Compile a waiting script with the Engine's quick compiler. Data-only
@@ -7146,6 +7181,7 @@ fn quick_module_with_cache(engine: &wasmtime::Engine, wasm: &[u8], disk_cache: b
         if let Some(module) = map_native(engine, files, name) { return Ok(module); }
     }
     let convert = |error: wasmtime::Error| anyhow::anyhow!("{error:#}");
+    let _types = hold_runtime_types(engine, wasm);
     let mut builder = wasmtime::CodeBuilder::new(engine);
     builder.wasm_binary(wasm, None).map_err(convert)?.offscript_quick(true);
     let module = crate::timings::time("Wasmtime compile (quick)", || builder.compile_module()).map_err(convert)?;
@@ -7222,7 +7258,7 @@ pub fn cached_module_for(
             return Ok(module);
         }
     }
-    let module = crate::timings::time("Wasmtime compile", || wasmtime::Module::new(engine, wasm)).map_err(convert)?;
+    let module = crate::timings::time("Wasmtime compile", || compile_native(engine, wasm)).map_err(convert)?;
     if crate::timings::enabled() {
         if let Ok(native) = module.serialize() {
             crate::timings::size("native code (serialized)", native.len());
@@ -7510,7 +7546,10 @@ fn runtime_module_bytes(
         if let Some(module) = map_native(engine, store, native) { return Ok(module); }
     }
     crate::runtime::note_compiled(native.as_deref());
-    let module = wasmtime::Module::new(engine, wasm).map_err(convert)?;
+    let module = wasmtime::CodeBuilder::new(engine)
+        .wasm_binary(wasm, None)
+        .and_then(|builder| builder.offscript_assign_type_ids(true).compile_module())
+        .map_err(convert)?;
     // Package the source-independent tier-0 shell and entry with the native
     // runtime. An eager cache seed must also support a later interpreter-only
     // process without constructing either native compiler.
@@ -7635,7 +7674,7 @@ fn tier0_program_shell_with_runtime(engine: &wasmtime::Engine, options: crate::J
         }
     };
     crate::runtime::note_compiled(native.as_deref());
-    let module = wasmtime::Module::new(engine, &wasm).map_err(|error| anyhow::anyhow!("{error:#}"))?;
+    let module = compile_native(engine, &wasm).map_err(|error| anyhow::anyhow!("{error:#}"))?;
     if let (Some(files), Some(native)) = (&files, &native) {
         if let Ok(bytes) = module.serialize() { let _ = files.write(native, &bytes); }
     }
@@ -7900,7 +7939,7 @@ fn cached_lazy_module_for_with_tier(
 ) -> Result<wasmtime::Module> {
     let module = match tier {
         LazyBootstrapTier::Quick => quick_module(engine, wasm)?,
-        LazyBootstrapTier::Full => crate::timings::time("Wasmtime compile", || wasmtime::Module::new(engine, wasm))
+        LazyBootstrapTier::Full => crate::timings::time("Wasmtime compile", || compile_native(engine, wasm))
             .map_err(|error| anyhow::anyhow!("{error:#}"))?,
     };
     let key = lazy_key(Variant::Script, &[source, LAZY_DRAIN], options, lazy);
@@ -8003,15 +8042,7 @@ pub fn script_runtime_module_with_options(
 pub(crate) fn script_runtime_module_with_hint(
     engine: &wasmtime::Engine, id: &str, prefer_node: bool,
 ) -> Result<(wasmtime::Module, crate::JavascriptOptions)> {
-    let default = crate::JavascriptOptions::default();
-    let node = crate::JavascriptOptions { node_compat: true, host_fetch: cfg!(feature = "http"), ..default };
-    let candidates = [
-        built_runtime_options(Variant::Script, id),
-        Some(if prefer_node { node } else { default }),
-        Some(if prefer_node { default } else { node }),
-        Some(crate::JavascriptOptions { node_compat: true, ..default }),
-        Some(crate::JavascriptOptions { host_fetch: true, ..default }),
-    ];
+    let candidates = script_runtime_candidates(built_runtime_options(Variant::Script, id), prefer_node);
     let mut first = None;
     for (index, &candidate) in candidates.iter().enumerate() {
         let Some(options) = candidate else { continue };
@@ -8024,6 +8055,21 @@ pub(crate) fn script_runtime_module_with_hint(
         }
     }
     Err(first.unwrap_or_else(|| anyhow::anyhow!("unit was compiled against another runtime")))
+}
+
+/// Configurations to try for a script runtime of which only the id is known.
+fn script_runtime_candidates(
+    known: Option<crate::JavascriptOptions>, prefer_node: bool,
+) -> [Option<crate::JavascriptOptions>; 5] {
+    let default = crate::JavascriptOptions::default();
+    let node = crate::JavascriptOptions { node_compat: true, host_fetch: cfg!(feature = "http"), ..default };
+    [
+        known,
+        Some(if prefer_node { node } else { default }),
+        Some(if prefer_node { default } else { node }),
+        Some(crate::JavascriptOptions { node_compat: true, ..default }),
+        Some(crate::JavascriptOptions { host_fetch: true, ..default }),
+    ]
 }
 
 /// The options of a runtime this process built or loaded with id `id`.

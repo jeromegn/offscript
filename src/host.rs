@@ -1532,6 +1532,9 @@ pub fn runtime_config() -> Config {
         // has one to spare, so that compiled code neither loads the heap's
         // base nor keeps a register for it (docs/gc-heap-segment.md).
         .offscript_gc_heap_segment(std::env::var("OFFSCRIPT_GC_SEGMENT").as_deref() != Ok("0"))
+        // Casts and allocations have the runtime's type indices as constants
+        // (docs/type-indices.md). The largest runtime has about 160 GC types.
+        .offscript_reserved_type_ids(256)
         // Units compiled while their script waits (inline scripts, `eval`,
         // `Function`: `units::quick_module`) compile quickly
         // (docs/compiler-throughput.md).

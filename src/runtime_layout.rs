@@ -420,6 +420,7 @@ pub(crate) fn train_with_options(
         eprintln!("Runtime layout training unavailable on this target");
         return Ok(None);
     }
+    trainer.assign_type_ids();
     let training = Training {
         profile,
         target,
@@ -593,6 +594,7 @@ impl Training<'_> {
             .and_then(|builder| builder.offscript_seed_layout(counts))
             .map_err(|e| anyhow::anyhow!("{e:#}"))?;
         builder.offscript_guide_codegen();
+        builder.offscript_assign_type_ids(true);
         Ok(builder)
     }
 }

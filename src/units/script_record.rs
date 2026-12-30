@@ -305,6 +305,7 @@ pub(super) fn lookup(
     } else {
         if !compile { return Ok(None); }
         crate::runtime::note_compiled(name.as_deref());
+        let _types = hold_runtime_types(engine, code);
         let module = if full {
             wasmtime::Module::new(engine, code).map_err(convert)?
         } else {
