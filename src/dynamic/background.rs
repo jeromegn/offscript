@@ -8190,7 +8190,7 @@ function isoCall(fn, x) { var result = fn(x, 1); return result; }\nvar t = 0;\nf
         // it is. With a second one, a quiet window combines those two, and the
         // super-unit is not compiled again.
         assert!(finish_tier_up(&mut store).unwrap() >= 1);
-        let mut quiet = |store: &mut wasmtime::Store<crate::host::Host>| {
+        let quiet = |store: &mut wasmtime::Store<crate::host::Host>| {
             for _ in 0..CONSOLIDATE_IDLE_TURNS + 4 {
                 poll_node_tier_up(store).unwrap();
             }
