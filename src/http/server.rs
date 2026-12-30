@@ -2131,7 +2131,7 @@ async fn start_inner(config: ServerConfig, startup: Startup) -> Result<Server> {
                 if let Some(placement) = placement {
                     if let Err(error) = placement.pin() {
                         let _ = ready_tx.send(Err(anyhow::Error::new(error)
-                            .context("OFFSCRIPT_HTTP_AFFINITY could not pin a worker")));
+                            .context("could not place an HTTP worker (OFFSCRIPT_HTTP_AFFINITY=0 turns this off)")));
                         return;
                     }
                     // Blocking tasks such as DNS lookups start threads from here.
