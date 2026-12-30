@@ -7075,10 +7075,10 @@ mod tests {
             (func (export "page_listener_set") (param anyref i32 anyref))
             (func (export "page_dispatch_listeners") (param anyref anyref anyref i32))
             (global $kept (mut (ref null $q)) ref.null $q)
-            (func (export "page_drain_jobs")
-                ;; A loop, as in the real one: otherwise its entry would not
-                ;; check the deadline.
-                (loop $never (br_if $never (i32.const 0)))
+            (func (export "page_drain_jobs") (local $again i32)
+                ;; The real one checks the deadline as well when its loop
+                ;; repeats.
+                (loop $twice (br_if $twice (local.tee $again (i32.eqz (local.get $again)))))
                 i32.const 5 array.new_default $q global.set $kept))"#;
         for (epoch, fuel) in [(false, false), (true, false), (false, true)] {
             let mut config = crate::runtime_config();
@@ -7119,9 +7119,9 @@ mod tests {
           (global $left (ref $bank) struct.new_default $bank)
           (global $right (ref $bank) i64.const 42 i32.const 0 i32.const 0 struct.new $bank)
           (global $hit (export "hit") (mut i32) i32.const -1)
-          (global $spin (export "spin") (mut i32) i32.const 0)
-          (func $copy
-            loop $poll global.get $spin br_if $poll end
+          (func $copy (local $again i32)
+            ;; Checks the deadline when it repeats.
+            loop $twice local.get $again i32.eqz local.tee $again br_if $twice end
             global.get $left global.get $g struct.set $bank 0
             global.get $right struct.get $bank 0 global.set $g)
           (func (export "run") (param i32)

@@ -10,6 +10,7 @@ use jawsm::{
     hoisting_transformer::HoistingTransformer,
 };
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use tarnik_ast::{Global, TypeDefinition, WasmType as T, WatFunction, WatInstruction as W, WatModule};
@@ -37,8 +38,8 @@ pub use manifest_storage::Text as ManifestText;
 pub use table_names::TableNames;
 
 /// Bumped whenever the manifest or the linkage changes meaning.
-// Version 25 adds the module registration recipe and generator handoff.
-const VERSION: u32 = 25;
+// Version 26 adds the runtime exports that are functions of the host.
+const VERSION: u32 = 26;
 /// Precedes every name a runtime exports for units.
 pub(crate) const IMPORT_NAMESPACE: &str = "offscript-runtime:";
 const UNIT_DATA: &str = "$fs_unit_data";
@@ -194,6 +195,14 @@ pub struct Manifest<E = Entities, S = ManifestText, T = Table> {
     /// Runtime exports proven bounded and non-collecting from their final Wasm.
     /// Units declare import requirements; Wasmtime verifies the actual links.
     pub non_collecting: BTreeSet<String>,
+    /// Runtime exports that the runtime itself makes references to. A unit may
+    /// only call the others; `reference_wrapper` makes it something of its own
+    /// to reference (docs/epoch-checks.md).
+    pub referenced: BTreeSet<String>,
+    /// Runtime exports that the runtime itself imports from the host. All
+    /// others are functions of the runtime's instance, which units require of
+    /// the ones they import (`one_instance_section`).
+    pub host_functions: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -314,6 +323,8 @@ impl<E, S, T> Manifest<E, S, T> {
             call_observers: self.call_observers,
             call_context: text(self.call_context),
             non_collecting: self.non_collecting,
+            referenced: self.referenced,
+            host_functions: self.host_functions,
         }
     }
 }
@@ -990,20 +1001,38 @@ impl Runtime {
                 artifact.wasm = crate::script_sources::custom_section(artifact.wasm, "offscript.page-host", key.as_bytes());
             }
         }
+        // Units only call these exports, except those that the runtime itself
+        // references. The others can then omit their entry epoch check even if
+        // they make indirect calls, as every function an indirect call enters
+        // has one (docs/epoch-checks.md).
+        artifact.wasm = crate::script_sources::custom_section(artifact.wasm, "offscript.direct-exports.v1", &[]);
         let mut manifest = manifest.context("runtime manifest")?;
         let effects = wasmtime::Module::offscript_non_collecting_functions(&artifact.wasm).map_err(|error| anyhow::anyhow!("{error:#}"))?;
+        let referenced = wasmtime::Module::offscript_referenced_functions(&artifact.wasm, effects.len()).map_err(|error| anyhow::anyhow!("{error:#}"))?;
+        let mut imported = 0;
         for payload in wasmparser::Parser::new(0).parse_all(&artifact.wasm) {
-            if let wasmparser::Payload::ExportSection(exports) = payload? {
-                for export in exports {
-                    let export = export?;
-                    if export.kind == wasmparser::ExternalKind::Func
-                        && effects.get(export.index as usize) == Some(&true)
-                    {
-                        if let Some(name) = export.name.strip_prefix("func/") {
+            match payload? {
+                wasmparser::Payload::ImportSection(imports) => {
+                    for import in imports.into_imports() {
+                        imported += u32::from(matches!(import?.ty, wasmparser::TypeRef::Func(_) | wasmparser::TypeRef::FuncExact(_)));
+                    }
+                }
+                wasmparser::Payload::ExportSection(exports) => {
+                    for export in exports {
+                        let export = export?;
+                        let Some(name) = export.name.strip_prefix("func/").filter(|_| export.kind == wasmparser::ExternalKind::Func) else { continue };
+                        if effects.get(export.index as usize) == Some(&true) {
                             manifest.non_collecting.insert(format!("${name}"));
+                        }
+                        if export.index < imported {
+                            manifest.host_functions.insert(format!("${name}"));
+                        }
+                        if referenced.get(export.index as usize) == Some(&true) {
+                            manifest.referenced.insert(format!("${name}"));
                         }
                     }
                 }
+                _ => {}
             }
         }
         dump("runtime", &artifact.wat);
@@ -1314,6 +1343,8 @@ fn describe(
         call_observers,
         call_context: call_context.into_iter().collect::<Vec<_>>().join("\n").into(),
         non_collecting: BTreeSet::new(),
+        referenced: BTreeSet::new(),
+        host_functions: BTreeSet::new(),
         version: VERSION,
         entry: None,
         variant: variant.name().into(),
@@ -3244,6 +3275,26 @@ pub(crate) fn function_references(list: &[W], out: &mut FunctionNames) {
     });
 }
 
+/// How a unit that takes a reference of the runtime function `name`, which it
+/// may only call, imports it: under another name. The function of that name is
+/// then the unit's own and calls it.
+fn reference_wrapper(name: &str, import: &str) -> Result<(String, String)> {
+    let signature = import
+        .strip_prefix(&format!("(func {name}"))
+        .and_then(|rest| rest.strip_suffix(')'))
+        .with_context(|| format!("import of {name}"))?;
+    let direct = format!("{name}{DIRECT_ONLY}");
+    let mut wrapper = format!("(func {name}{signature}");
+    for parameter in 0..signature.matches("(param ").count() {
+        let _ = write!(wrapper, " local.get {parameter}");
+    }
+    let _ = writeln!(wrapper, " return_call {direct})");
+    Ok((format!("(func {direct}{signature})"), wrapper))
+}
+
+/// The end of the name under which `reference_wrapper` imports a function.
+pub(crate) const DIRECT_ONLY: &str = "$fs-direct-only";
+
 /// Calls `visit` with each function `list` names and whether `ref.func` names
 /// it (rather than a call). Raw text whose `ref.func` operand cannot be told
 /// is visited with whatever follows it, or an empty name.
@@ -3272,22 +3323,31 @@ fn visit_function_references(list: &[W], visit: &mut impl FnMut(&str, bool)) {
     }
 }
 
+/// How a unit uses a function.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum FunctionUse {
+    Called,
+    /// An initializer, an element segment or an export names it, which
+    /// declares it as well.
+    Referenced,
+    /// A function body takes its address: it needs `elem declare`.
+    Taken,
+}
+
 /// The functions a unit uses, from one walk of its code.
 #[derive(Default)]
 struct FunctionUses {
-    /// Each function used, and whether a function body takes its address. Only
-    /// those need `elem declare`: initializers, element segments and exports
-    /// declare the functions they name themselves.
-    names: HashMap<String, bool, foldhash::fast::RandomState>,
+    /// Each function used.
+    names: HashMap<String, FunctionUse, foldhash::fast::RandomState>,
     /// A body has a `ref.func` whose operand is not a plain name.
     opaque: bool,
 }
 
 impl FunctionUses {
-    fn add(&mut self, name: &str, taken: bool) {
+    fn add(&mut self, name: &str, new: FunctionUse) {
         match self.names.get_mut(name) {
-            Some(known) => *known |= taken,
-            None => { self.names.insert(name.to_owned(), taken); }
+            Some(known) => *known = new.max(*known),
+            None => { self.names.insert(name.to_owned(), new); }
         }
     }
 
@@ -3299,13 +3359,15 @@ impl FunctionUses {
                 self.opaque = !plain;
             }
             if !name.is_empty() {
-                self.add(name, taken);
+                self.add(name, if taken { FunctionUse::Taken } else { FunctionUse::Called });
             }
         });
     }
 
     fn initializer(&mut self, list: &[W]) {
-        visit_function_references(list, &mut |name, _| self.add(name, false));
+        visit_function_references(list, &mut |name, taken| {
+            self.add(name, if taken { FunctionUse::Referenced } else { FunctionUse::Called });
+        });
     }
 }
 
@@ -3541,10 +3603,10 @@ fn print_unit<'m>(
         function_uses.initializer(&global.init);
     }
     for table in module.function_tables.values() {
-        for name in &table.functions { function_uses.add(name, false); }
+        for name in &table.functions { function_uses.add(name, FunctionUse::Referenced); }
     }
     for (_, kind, name) in &module.exports {
-        if kind == "func" { function_uses.add(name, false); }
+        if kind == "func" { function_uses.add(name, FunctionUse::Referenced); }
     }
     let mut imports = String::new();
     #[cfg(test)]
@@ -3571,19 +3633,25 @@ fn print_unit<'m>(
         if matches!(name.as_str(), "$fs_unit_lazy_base" | "$fs_unit_record" | "$fs_unit_policy_threshold") || module.unit_data_base.is_some() && (name.starts_with("$fs_unit_data_") || name.starts_with("$fs_unit_code_") || name.starts_with("$fs_unit_source_") || name.as_str()=="$fs_unit_table_base" || name.as_str()=="$fs_unit_key_table") {
             global_imports.push((name.clone(), format!("(import \"offscript:unit\" \"{}\" (global {name} i32))\n",&name[1..])));
         }
-        let address_taken = function_uses.names.get(name);
-        if let Some(function) = manifest.functions.get(name).filter(|_| address_taken.is_some()) {
+        let used = function_uses.names.get(name).copied();
+        let taken = declare_all || used == Some(FunctionUse::Taken);
+        if let Some(function) = manifest.functions.get(name).filter(|_| used.is_some()) {
             if !defined_functions.contains(name) {
+                let mut import = Cow::Borrowed(function.import);
+                if used >= Some(FunctionUse::Referenced) && !manifest.referenced.contains(name) && !manifest.host_functions.contains(name) {
+                    let (direct, wrapper) = reference_wrapper(name, &import)?;
+                    import = Cow::Owned(direct);
+                    code.push_str(&wrapper);
+                }
                 function_imports.push((name.clone(), format!(
-                    "(import \"{namespace}\" \"func/{}\" {})\n",
+                    "(import \"{namespace}\" \"func/{}\" {import})\n",
                     &name[1..],
-                    function.import
                 )));
             }
-            if declare_all || address_taken == Some(&true) {
+            if taken {
                 declared.push(name.clone());
             }
-        } else if defined_functions.contains(name) && (declare_all || address_taken == Some(&true)) {
+        } else if defined_functions.contains(name) && taken {
             declared.push(name.clone());
         }
         if let Some(global) = manifest.globals.get(name) {
@@ -3855,6 +3923,7 @@ fn emit_unit(
     // substitution whose actual native function lacks the independently proven
     // effect. No host import is ever inferred safe by name.
     let mut requirements = Vec::new();
+    let mut runtime_functions = Vec::new();
     let mut index = 0u32;
     let namespace = manifest.namespace();
     for payload in wasmparser::Parser::new(0).parse_all(&wasm) {
@@ -3865,6 +3934,9 @@ fn emit_unit(
                     if import.module == namespace
                         && import.name.strip_prefix("func/").is_some_and(|name| manifest.non_collecting.contains(&format!("${name}")))
                     { requirements.extend_from_slice(&index.to_le_bytes()); }
+                    if import.module == namespace
+                        && import.name.strip_prefix("func/").is_some_and(|name| !manifest.host_functions.contains(&format!("${name}")))
+                    { runtime_functions.push(index); }
                     index += 1;
                 }
             }
@@ -3878,6 +3950,7 @@ fn emit_unit(
             data: requirements.into(),
         }.encode(&mut wasm);
     }
+    one_instance_section(&mut wasm, &runtime_functions);
     // Shared entries use an internal integer channel. Epoch/call hooks only
     // receive StoreHookState and cannot mutate Wasm state; guest-debug hooks
     // have a stronger interface and are incompatible with this entry ABI.
@@ -3894,6 +3967,20 @@ fn emit_unit(
         std::fs::write(&path, &wasm).with_context(|| format!("writing {}", path.display()))?;
     }
     Ok((wat, wasm))
+}
+
+/// Require that the function imports with these indices all belong to one
+/// instance, the runtime's. Wasmtime checks it, and then loads the context
+/// that every call to the runtime passes from one place.
+pub(crate) fn one_instance_section(wasm: &mut Vec<u8>, functions: &[u32]) {
+    use wasm_encoder::Encode as _;
+    let Some(last) = functions.iter().max() else { return };
+    let mut bits = vec![0u8; *last as usize / 8 + 1];
+    for index in functions {
+        bits[*index as usize / 8] |= 1 << (index % 8);
+    }
+    wasm.push(0);
+    wasm_encoder::CustomSection { name: "offscript.one-instance-imports.v1".into(), data: bits.into() }.encode(wasm);
 }
 
 /// Whether a released unit's data may be reclaimed (`dynamic::regions`):
@@ -8849,20 +8936,21 @@ mod tests {
             include_str!("../tests/js/lazy-recovery-reflection.js"),
             include_str!("../tests/js/lazy-recovery-fallback.js"),
         ];
-        let mut custom = Vec::new();
-        for settings in [
-            Some((wasmtime::OptLevel::None, wasmtime::RegallocAlgorithm::Backtracking)),
-            Some((wasmtime::OptLevel::Speed, wasmtime::RegallocAlgorithm::Backtracking)),
-            None,
-        ] {
-            let mut config = crate::host::runtime_config();
-            config.offscript_quick_compiler(settings);
-            custom.push(wasmtime::Engine::new(&config).unwrap());
-        }
-        let engines = [&custom[0], &custom[1], &custom[2]];
-        assert!(engines[0].offscript_has_quick_compiler());
-        assert!(!engines[2].offscript_has_quick_compiler());
         for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
+            // One runtime per engine (docs/type-indices.md).
+            let mut custom = Vec::new();
+            for settings in [
+                Some((wasmtime::OptLevel::None, wasmtime::RegallocAlgorithm::Backtracking)),
+                Some((wasmtime::OptLevel::Speed, wasmtime::RegallocAlgorithm::Backtracking)),
+                None,
+            ] {
+                let mut config = crate::host::runtime_config();
+                config.offscript_quick_compiler(settings);
+                custom.push(wasmtime::Engine::new(&config).unwrap());
+            }
+            let engines = [&custom[0], &custom[1], &custom[2]];
+            assert!(engines[0].offscript_has_quick_compiler());
+            assert!(!engines[2].offscript_has_quick_compiler());
             let source = format!("// bootstrap cache process {}\nvar lazyRecoveryDynamic = true;\n{}",
                 std::process::id(), fixtures.join("\n"));
             let lazy = crate::lazy::LazyOptions::default();
@@ -8889,8 +8977,11 @@ mod tests {
             for engine in engines {
                 assert!(cached_lazy_module_with_tier(engine, &source, options, &lazy, Quick).is_none());
             }
-            let linked = testing::linked(Variant::Script, options);
-            let runtime_bytes = linked.module.serialize().unwrap();
+            let (id, wasm) = on_compiler_thread(|| {
+                let runtime = runtime_metadata(Variant::Script, options)?;
+                Ok((runtime.manifest.id.clone(), runtime_image(&runtime)?.bytes(runtime.manifest.wasm_check)?.as_ref().to_vec()))
+            }).unwrap();
+            let runtime_bytes = runtime_module(engines[0], Variant::Script, options, &id, || Ok(wasm)).unwrap().serialize().unwrap();
             let expected = b"lazy recovery closures ok\nlazy recovery protocol ok\nlazy recovery reflection ok\nlazy recovery fallback ok\n";
             for (engine, tier) in [(engines[0], Full), (engines[0], Quick), (engines[1], Quick), (engines[2], Quick)] {
                 let compiled = if tier == Full { full.clone() } else {
@@ -9299,6 +9390,88 @@ print('later lexical records ok');
                 }
             }
         }
+    }
+
+    /// Every way to run forever meets an epoch check, although most of the
+    /// runtime's functions have none (docs/epoch-checks.md).
+    #[test]
+    fn endless_scripts_are_interrupted() {
+        const ENDLESS: &[&str] = &[
+            "for (;;) {}",
+            "var n = 0; while (true) n++;",
+            "var n = 0; do { if (n++ % 3) continue; } while (n > 0);",
+            "for (var i = 0; ; i++) for (var j = 0; j < 3; j++) ;",
+            "a: for (;;) for (;;) continue a;",
+            "var o = { x: 1 }; for (;;) { o.x = o.x + 1; o.y = String(o.x); }",
+            "function f() { try { f(); } catch (e) {} } for (;;) f();",
+            // Doubles at each level: stays below the call depth guard.
+            "function f(n) { return n ? f(n - 1) + f(n - 1) : 1; } f(200);",
+            "var f = (n) => n ? [0, 0].map(() => f(n - 1)) : 1; f(200);",
+            "var f = (n) => n ? 'aa'.replace(/a/g, () => f(n - 1)) : 'b'; f(200);",
+            "var f = (n) => n ? [3, 2, 1].sort(() => f(n - 1)).length : 1; f(200);",
+            "var f = (n) => n ? f.call(null, n - 1) + f.apply(null, [n - 1]) : 1; f(200);",
+            "var f = (n) => n ? f.bind(null, n - 1)() + Reflect.apply(f, null, [n - 1]) : 1; f(200);",
+            "function o(n) { return { get x() { return n ? o(n - 1).x + o(n - 1).x : 1; } }; } o(200).x;",
+            "function o(n) { return { toString() { return n ? '' + (`${o(n - 1)}` && `${o(n - 1)}`) : 'a'; } }; } '' + o(200);",
+            "function p(n) { return new Proxy({}, { get() { return n ? p(n - 1).x + p(n - 1).x : 1; } }); } p(200).x;",
+            "class A { constructor(n) { if (n) { new A(n - 1); new A(n - 1); } } } new A(200);",
+            "var p = (n) => n ? JSON.stringify({ toJSON() { return p(n - 1) + p(n - 1); } }).length : 1; p(200);",
+            "function* g() { for (;;) yield 1; } for (var x of g()) ;",
+            "var it = { [Symbol.iterator]() { return { next() { return { done: false } } } } }; for (var x of it) ;",
+            "var it = { [Symbol.iterator]() { return { next() { return { done: false } } } } }; Promise.all(it);",
+            "function f() { Promise.resolve().then(f); } f();",
+            "(async () => { for (;;) await 1; })();",
+            "(async () => { for (;;) await { then(r) { r(); } }; })();",
+            "/(a*)*b/.test('a'.repeat(64)); for (;;) /b/.test('aaa');",
+            "var a = [1]; for (var x of a) a.push(x), a.shift(), a.unshift(x);",
+            "var m = new Map([[0, 0]]); m.forEach((v, k) => { m.delete(k); m.set(k + 1, 0); });",
+        ];
+        let options = crate::JavascriptOptions::default();
+        let mut config = crate::host::runtime_config();
+        config.epoch_interruption(true).compiler_inlining(wasmtime::Inlining::No);
+        let engine = wasmtime::Engine::new(&config).unwrap();
+        let (id, wasm) = on_compiler_thread(|| {
+            let runtime = runtime(Variant::Script, options)?;
+            Ok((runtime.manifest.id.clone(), runtime.wasm.clone()))
+        }).unwrap();
+        let runtime = runtime_module(&engine, Variant::Script, options, &id, || Ok(wasm)).unwrap();
+        let units = testing::units(Variant::Script, options, ENDLESS);
+        let linker = crate::host::linker(&engine).unwrap();
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                engine.increment_epoch();
+            });
+            // Its panic must end the thread above as well.
+            let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                for (source, unit) in ENDLESS.iter().zip(&units) {
+                    let module = compile_native(&engine, unit).unwrap();
+                    let mut store = wasmtime::Store::new(&engine, crate::host::Host::default());
+                    store.set_epoch_deadline(1 << 20);
+                    let (runtime, instance) = instantiate(&mut store, &linker, &runtime, &module).unwrap();
+                    crate::dynamic::enable(&mut store, runtime, Variant::Script, options).unwrap();
+                    crate::host::set_microtask_budget(&mut store, &runtime, 0).unwrap();
+                    let run = instance.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run").unwrap();
+                    // A missing check would hang here.
+                    store.set_epoch_deadline(20);
+                    let error = run.call(&mut store, ()).expect_err(source);
+                    assert_eq!(error.downcast_ref::<wasmtime::Trap>(), Some(&wasmtime::Trap::Interrupt), "{source}: {error:#}");
+                }
+            }));
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            if let Err(panic) = failed { std::panic::resume_unwind(panic); }
+        });
+    }
+
+    /// A unit that takes a reference of a runtime function which it may only
+    /// call gets one of its own (`reference_wrapper`).
+    #[test]
+    fn references_of_direct_only_functions_are_wrapped() {
+        let (direct, wrapper) = reference_wrapper("$f", "(func $f (param i32) (param (ref null $T)) (result anyref))").unwrap();
+        assert_eq!(direct, "(func $f$fs-direct-only (param i32) (param (ref null $T)) (result anyref))");
+        assert_eq!(wrapper, "(func $f (param i32) (param (ref null $T)) (result anyref) local.get 0 local.get 1 return_call $f$fs-direct-only)\n");
+        assert!(reference_wrapper("$f", "(func $g)").is_err());
     }
 
     /// A script's unit numbered like the unit of an earlier version
@@ -10616,14 +10789,14 @@ mod non_collecting_tests {
         let at = bytes.windows(MARKER.len() + 2).position(|w|
             w[1] as usize == MARKER.len() && &w[2..] == MARKER.as_bytes()).unwrap();
         // ABI 8/9 requires the reserved null header for compiled type
-        // tests, and 10/11 the order of functions in the text. No earlier
-        // layout supplies both.
-        assert!((10..=11).contains(&bytes[at]));
+        // tests, 10/11 the order of functions in the text, and 12/13 shared
+        // type indices in the context. No earlier layout supplies all.
+        assert!((12..=13).contains(&bytes[at]));
         // SAFETY: this is this engine's own trusted artifact. Only its engine
         // version tag is altered below; executable code and relocations stay
         // intact even if rejection were accidentally broken.
         assert!(unsafe { wasmtime::Module::deserialize(&engine, &bytes) }.is_ok());
-        for legacy in 0..10 {
+        for legacy in 0..12 {
             bytes[at] = legacy;
             let error = unsafe { wasmtime::Module::deserialize(&engine, &bytes) }.err().unwrap();
             assert!(format!("{error:#}").contains("mismatched version in engine section"));
@@ -10672,7 +10845,8 @@ mod non_collecting_tests {
               (type $s (struct (field i32)))
               (import "r" "leaf" (func $leaf))
               (func (export "run") (result i32) (local $x (ref null $s))
-                (loop $never (br_if $never (i32.const 0)))
+                (local $again i32)
+                (loop $twice (br_if $twice (local.tee $again (i32.eqz (local.get $again)))))
                 i32.const 42 struct.new $s local.set $x
                 call $leaf
                 local.get $x struct.get $s 0)
@@ -10701,8 +10875,8 @@ mod non_collecting_tests {
             let trapped = wasmtime::Instance::new(&mut store, &module, &[trap.into()]).unwrap();
             assert!(trapped.get_typed_func::<(), i32>(&mut store, "run").unwrap().call(&mut store, ()).is_err());
             store.gc(None).unwrap();
-            // The caller has a loop, so its epoch check remains and interrupts
-            // the next entry.
+            // The caller has a loop, which checks the epoch when it repeats and
+            // interrupts the next call.
             engine.increment_epoch();
             assert!(run.call(&mut store, ()).is_err());
         }

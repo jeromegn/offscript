@@ -664,6 +664,8 @@ fn encode_mode(declarations: &str, functions: &[&WatFunction], data: &[Segment<'
     let hints = crate::branch_hints::enabled();
     if (functions.len() >= 16_384 || crate::parallel::eligible(functions.len()) && functions.len() >= 4096) && !check() && !crate::wasm_names::keep_all()
         && std::env::var_os("OFFSCRIPT_STREAM_ENCODE").is_none_or(|v| v != "0")
+        // Its declarations define no functions.
+        && !declarations.contains(crate::units::DIRECT_ONLY)
     {
         return streaming(declarations, functions, data, consume_stream, hints);
     }

@@ -52,3 +52,32 @@ Options (and matching environment fallbacks):
 For each runtime Wasm function whose overlay delta reaches 32 executions in at
 least one basic block, the application's branch counts determine block layout;
 all other functions keep their base `node.mjs` counts.
+
+The first 10 rounds count as part of the base plan. Starting a framework runs as
+much code as thousands of requests, and other code, so only rounds after them
+say which functions the application's requests use.
+
+## What the counts decide
+
+Training counts twice, because inlining changes the blocks that are counted:
+
+1. Compile with counters, run the workload, and choose the calls worth inlining.
+   With an application, only the functions its requests use take part.
+2. Compile with counters and those calls inlined, run the workload again, and
+   compile the package with the second counts.
+
+`OFFSCRIPT_PRECOMPILE_INLINE=0` skips the first step. The final counts decide:
+
+- the order of blocks, and of the functions the application uses;
+- the weight of each block when the register allocator chooses what to spill;
+- whether a function keeps its context and other constants in callee-saved
+  registers throughout (`machinst::context_home` in the Cranelift fork).
+
+A call is inlined if it runs often enough for the size of its callee, which is
+at most 1,000 IR values. It is not if the callee's prologue is larger than the
+caller's and the runs of the caller that do not reach the call would lose more
+to it than the others gain (`crates/environ/src/compile/block_profiles.rs`).
+
+On four routes of a Next.js and a Nuxt application with one worker, that last
+rule gained up to 1.7% requests per second, and the registers for constants
+1.3% to 2.5%.

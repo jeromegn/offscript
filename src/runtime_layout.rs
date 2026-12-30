@@ -446,8 +446,7 @@ pub(crate) fn train_with_options(
             .compile_module_serialized()
             .map_err(|e| anyhow::anyhow!("{e:#}"))?;
         let calls = builder.offscript_take_calls();
-        dbg_calls("before", wasm, &calls);
-        let calls = OffscriptHotCalls::new(calls);
+        let calls = OffscriptHotCalls::new(&calls);
         trainer.inline_hot_calls(calls.clone());
         hot_calls = Some(calls);
     }
@@ -461,11 +460,9 @@ pub(crate) fn train_with_options(
     if let Some(calls) = &hot_calls {
         builder.offscript_inline_hot_calls(calls);
     }
-    if std::env::var_os("DBG_CALLS").is_some() { builder.offscript_collect_calls(); }
     let native = builder
         .compile_module_serialized()
         .map_err(|e| anyhow::anyhow!("{e:#}"))?;
-    dbg_calls("after", wasm, &builder.offscript_take_calls());
     let overlay = counted.merged.map_or(String::new(), |merged| {
         format!(
             " (overlay: {} app-hot, {} base-preserved)",
@@ -479,16 +476,6 @@ pub(crate) fn train_with_options(
         hot_calls.map_or(0, |calls| calls.len()),
     );
     Ok(Some(native))
-}
-
-fn dbg_calls(tag: &str, wasm: &[u8], calls: &[(u32, u32, u64)]) {
-    let Ok(path) = std::env::var("DBG_CALLS") else { return };
-    use std::io::Write;
-    let names = wasm_function_names(wasm);
-    let mut f = std::fs::File::create(format!("{path}.{tag}")).unwrap();
-    for (a, b, w) in calls {
-        writeln!(f, "{w} {} {}", names.get(a).map_or("?", |s| s), names.get(b).map_or("?", |s| s)).unwrap();
-    }
 }
 
 /// One runtime to train, and what to run on it.

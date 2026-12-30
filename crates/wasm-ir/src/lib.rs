@@ -1288,8 +1288,15 @@ impl WatFunction {
         self.results = results;
     }
 
+    /// A parameter of that name already is the storage: outlining a chunk of a
+    /// large function turns the scratch locals it shares into parameters, and
+    /// passes that run later ask for the same scratch locals again.
     pub fn add_local_exact(&mut self, name: impl Into<Name>, r#type: WasmType) {
-        self.locals.insert(name.into(), r#type);
+        let name = name.into();
+        if self.params.iter().any(|(param, _)| param.as_ref() == Some(&name)) {
+            return;
+        }
+        self.locals.insert(name, r#type);
     }
 
     pub fn add_local(&mut self, name: impl Into<Name>, r#type: WasmType) -> Name {

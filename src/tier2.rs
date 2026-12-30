@@ -303,6 +303,7 @@ pub enum OwnerLinkKind {
         runtime_tables: BTreeMap<String, (usize, String)>,
         runtime_tags: BTreeMap<String, String>,
         non_collecting: BTreeSet<String>,
+        host_functions: BTreeSet<String>,
     },
     /// Standalone whole-program module linked against `owner_inst` alone.
     WholeModule {
@@ -1858,6 +1859,7 @@ pub(crate) fn instrument_split_unit(
             runtime_tables,
             runtime_tags: manifest.tags.clone(),
             non_collecting: manifest.non_collecting.clone(),
+            host_functions: manifest.host_functions.clone(),
         },
         types,
         owner_functions,
@@ -4248,6 +4250,7 @@ pub fn specialize_super_batch_wasm(
     let mut union_rt_tables: BTreeMap<String, (usize, String)> = BTreeMap::new();
     let mut union_rt_tags: BTreeMap<String, String> = BTreeMap::new();
     let mut union_non_collecting: BTreeSet<String> = BTreeSet::new();
+    let mut union_host_functions: BTreeSet<String> = BTreeSet::new();
 
     if is_split_unit {
         if let OwnerLinkKind::SplitUnit {
@@ -4266,6 +4269,7 @@ pub fn specialize_super_batch_wasm(
                 runtime_tables,
                 runtime_tags,
                 non_collecting,
+                host_functions,
                 ..
             } = &u.link
             else {
@@ -4290,6 +4294,7 @@ pub fn specialize_super_batch_wasm(
             for nc in non_collecting {
                 union_non_collecting.insert(nc.clone());
             }
+            union_host_functions.extend(host_functions.iter().cloned());
 
             let mut rmap: HashMap<String, String> = HashMap::new();
             for (ns, _) in &u.types[*runtime_types_len..] {
@@ -4591,6 +4596,7 @@ pub fn specialize_super_batch_wasm(
 
     let mut imports = String::new();
     let mut non_collecting_indices: Vec<u32> = Vec::new();
+    let mut runtime_function_indices: Vec<u32> = Vec::new();
     let mut imported_func_idx = 0u32;
 
     if is_split_unit {
@@ -4609,6 +4615,9 @@ pub fn specialize_super_batch_wasm(
                     );
                     if union_non_collecting.contains(name) {
                         non_collecting_indices.push(imported_func_idx);
+                    }
+                    if !union_host_functions.contains(name) {
+                        runtime_function_indices.push(imported_func_idx);
                     }
                     imported_func_idx += 1;
                 } else if let Some((owner_mod, orig_bare, renamed_decl)) =
@@ -4750,6 +4759,8 @@ pub fn specialize_super_batch_wasm(
         }
         .encode(&mut wasm);
     }
+
+    crate::units::one_instance_section(&mut wasm, &runtime_function_indices);
 
     global_telemetry()
         .coalesced_batches

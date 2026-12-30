@@ -183,6 +183,8 @@ mod tests {
             call_observers: BTreeSet::new(),
             call_context: "$strictness_reader".to_owned().into(),
             non_collecting: BTreeSet::new(),
+            referenced: BTreeSet::new(),
+            host_functions: BTreeSet::new(),
         };
         let encoded = postcard::to_allocvec(&manifest)?;
         let file = "runtime-mapped-test.manifest";
