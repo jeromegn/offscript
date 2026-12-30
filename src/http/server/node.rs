@@ -1,7 +1,10 @@
 //! A captured Node listener uses the same acceptor, worker assignment, request
 //! budget and epoch clock as Fetch. Its script Store stays on the worker thread.
-use super::*;
-use crate::node_compat::http_server::{self, Client, Link, PeerTls, ReplyBody};
+use super::{
+    rare::{Deadline, Deadlines, HeadTimer, Limit, Rare},
+    *,
+};
+use crate::node_compat::http_server::{self, Client, Link, PeerTls, ReplyBody, Replying};
 use tokio::{sync::watch, task::JoinSet};
 
 struct Worker {
@@ -19,29 +22,21 @@ impl Worker {
 
     /// Queues the request before returning. `Client::request` has the reason.
     fn handle(
-        self: Rc<Self>,
+        self: &Rc<Self>,
         peer: SocketAddr,
         req: Request<Incoming>,
         tls: Option<&Arc<PeerTls>>,
         link: &Arc<Link>,
-    ) -> impl Future<Output = Result<Response<NodeBody>, Infallible>> + use<> {
-        let admitted = match self.admit(&req) {
-            // The future comes first: when both are dropped, the reply's
-            // receiver goes before the permit.
-            Ok(permit) => {
-                Ok((self.client.request(peer, req, self.hub.timeout, tls, link), permit))
-            }
+        deadlines: &Arc<Deadlines>,
+    ) -> Handling {
+        match self.admit(&req) {
+            Ok(permit) => Handling::Admitted(Admitted {
+                reply: self.client.request(peer, req, self.hub.timeout, tls, link),
+                deadline: deadlines.at(Limit::Reply, Instant::now() + self.hub.timeout),
+                permit: Some(permit),
+            }),
             // Its head may be large. Keep it as `request` keeps a refused one.
-            Err(response) => Err((response, Box::new(req))),
-        };
-        async move {
-            Ok(match admitted {
-                Ok((reply, permit)) => self.finish(reply, permit).await,
-                Err((response, refused)) => {
-                    drop(refused);
-                    response
-                }
-            })
+            Err(response) => Handling::Refused(Some(Box::new((response, req)))),
         }
     }
 
@@ -65,41 +60,63 @@ impl Worker {
         self.shard().stats.requests.fetch_add(1, Ordering::Relaxed);
         Ok(permit)
     }
+}
 
-    async fn finish(
-        &self,
-        reply: impl Future<Output = Response<ReplyBody>>,
-        permit: Permit,
-    ) -> Response<NodeBody> {
-        // Dropping the request future on disconnect or timeout also drops its
-        // reply receiver. The driver wakes and aborts exactly that ticket.
-        let response = match tokio::time::timeout(self.hub.timeout, reply).await {
-            Ok(response) => response,
+/// The reply to a request. Hyper moves this several times, and takes a few
+/// hundred bytes of stack for each copy, so keep it small.
+enum Handling {
+    Admitted(Admitted),
+    Refused(Option<Box<(Response<NodeBody>, Request<Incoming>)>>),
+}
+
+struct Admitted {
+    // The reply's receiver goes before the permit. Dropping it on disconnect
+    // or timeout wakes the driver, which then aborts exactly that ticket.
+    reply: Replying,
+    deadline: Deadline,
+    permit: Option<Permit>,
+}
+
+impl Future for Handling {
+    type Output = Result<Response<NodeBody>, Infallible>;
+    fn poll(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Self::Output> {
+        let admitted = match self.get_mut() {
+            Self::Admitted(admitted) => admitted,
+            Self::Refused(refused) => {
+                let (response, _head) = *refused.take().expect("polled after completion");
+                return Poll::Ready(Ok(response));
+            }
+        };
+        let response = match Pin::new(&mut admitted.reply).poll(cx) {
+            Poll::Ready(response) => response,
             // The driver cancels the old ticket asynchronously. Do not let
             // another request adopt its socket while cancellation is pending.
-            Err(_) => Response::builder()
+            Poll::Pending if admitted.deadline.has_passed() => Response::builder()
                 .status(504)
                 .header(hyper::header::CONNECTION, "close")
                 .body(ReplyBody::full(Bytes::from_static(b"Handler timeout")))
                 .unwrap(),
+            Poll::Pending => return Poll::Pending,
         };
+        let permit = admitted.permit.take().expect("polled after completion");
+        let stats = &permit.0.shard().stats;
         if response.status().is_server_error() {
-            self.shard().stats.errors.fetch_add(1, Ordering::Relaxed);
+            stats.errors.fetch_add(1, Ordering::Relaxed);
         }
-        self.shard().stats.completed.fetch_add(1, Ordering::Relaxed);
-        response.map(|body| NodeBody {
-            body,
-            _permit: Some(permit),
-        })
+        stats.completed.fetch_add(1, Ordering::Relaxed);
+        Poll::Ready(Ok(response.map(|body| NodeBody { body, _permit: Some(permit) })))
     }
 }
 
 struct Permit(Rc<Worker>);
 impl Drop for Permit {
     fn drop(&mut self) {
-        self.0.shard().active.fetch_sub(1, Ordering::Relaxed);
+        let others = self.0.shard().active.fetch_sub(1, Ordering::Relaxed) != 1;
         self.0.hub.in_flight.fetch_sub(1, Ordering::Release);
-        self.0.last_activity.set(Instant::now());
+        // The worker is not idle before the last of them.
+        if !others {
+            self.0.last_activity.set(Instant::now());
+        }
         self.0.reclaimed.set(false);
     }
 }
@@ -154,40 +171,59 @@ async fn connection(
     // Declared before the Hyper connection, and so dropped after it.
     let Some(guard) = worker.client.connect() else { return };
     let link = guard.link().clone();
+    let deadlines = Deadlines::new();
     let mut builder = hyper::server::conn::http1::Builder::new();
     builder
-        .timer(hyper_util::rt::TokioTimer::new())
+        .timer(HeadTimer(deadlines.clone()))
         .header_read_timeout(Duration::from_secs(30));
     let conn = builder
         .serve_connection(
             TokioIo::new(stream),
-            service_fn(move |req| worker.clone().handle(peer, req, tls.as_ref(), &link)),
+            service_fn({
+                let deadlines = deadlines.clone();
+                move |req| worker.handle(peer, req, tls.as_ref(), &link, &deadlines)
+            }),
         )
         .with_upgrades();
     tokio::pin!(conn);
+    enum End {
+        Destroyed,
+        Shutdown,
+    }
     // Check for a destroyed socket first, so that its last reply tells the
     // client that the connection closes.
-    tokio::select! {
+    let mut end = Rare::new(async {
+        tokio::select! {
+            biased;
+            _ = guard.link().destroyed() => End::Destroyed,
+            _ = shutdown.changed() => End::Shutdown,
+            _ = closed.changed() => End::Shutdown,
+            never = deadlines.run() => match never {},
+        }
+    });
+    let ended = tokio::select! {
         biased;
-        _ = guard.link().destroyed() => {}
-        _ = async {
-            tokio::select! {
-                _ = shutdown.changed() => {}
-                _ = closed.changed() => {}
-            }
-        } => {
-            conn.as_mut().graceful_shutdown();
-            // A response in progress has no deadline here, unless the
-            // application then destroys its socket.
+        ended = &mut end => ended,
+        _ = &mut conn => return,
+    };
+    conn.as_mut().graceful_shutdown();
+    if matches!(ended, End::Shutdown) {
+        // A response in progress has no deadline here except its own, unless
+        // the application then destroys its socket.
+        let mut end = Rare::new(async {
             tokio::select! {
                 biased;
                 _ = guard.link().destroyed() => {}
-                _ = &mut conn => return,
+                never = deadlines.run() => match never {},
             }
+        });
+        tokio::select! {
+            biased;
+            _ = &mut end => {}
+            _ = &mut conn => return,
         }
-        _ = &mut conn => return,
+        conn.as_mut().graceful_shutdown();
     }
-    conn.as_mut().graceful_shutdown();
     let _ = tokio::time::timeout(limit, conn).await;
 }
 
@@ -290,25 +326,20 @@ async fn serve(
                 .linear
                 .store(linear.data_size(&store) as u64, Ordering::Relaxed);
         }
+        // Requests wake this task too, but only the driver has to see those.
+        let any = !connections.is_empty();
+        let joined = Rare::new(connections.join_next());
+        let message = Rare::new(receiver.recv());
         tokio::select! {
-            result = driver.run(&mut store) => {
-                // A handler may call server.close() before Hyper has polled
-                // its final reply. Flush that reply without waiting on idle peers.
-                drop(shutdown);
-                drop(driver);
-                drop(store);
-                let flush = worker.hub.timeout.min(Duration::from_secs(1));
-                let _ = tokio::time::timeout(flush, connections.join_all()).await;
-                return result;
-            }
-            _ = connections.join_next(), if !connections.is_empty() => {
+            biased;
+            _ = joined, if any => {
                 // An idle peer can leave after we collected its last request.
                 // Allow a later sweep to release the socket and its listeners.
                 if worker.reclaimed.replace(false) {
                     worker.last_activity.set(Instant::now());
                 }
             }
-            msg = receiver.recv() => match msg {
+            msg = message => match msg {
                 Some(WorkerMessage::Connection(stream, slot)) => {
                     let worker = worker.clone();
                     let closed = shutdown.subscribe();
@@ -337,6 +368,16 @@ async fn serve(
                 }
                 Some(WorkerMessage::Stop) | None => return Ok(()),
                 Some(_) => unreachable!("Fetch-only HTTP event"),
+            },
+            result = driver.run(&mut store) => {
+                // A handler may call server.close() before Hyper has polled
+                // its final reply. Flush that reply without waiting on idle peers.
+                drop(shutdown);
+                drop(driver);
+                drop(store);
+                let flush = worker.hub.timeout.min(Duration::from_secs(1));
+                let _ = tokio::time::timeout(flush, connections.join_all()).await;
+                return result;
             }
         }
     }

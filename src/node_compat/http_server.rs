@@ -2004,9 +2004,30 @@ struct Upload {
     link: Arc<Link>,
 }
 
-enum Exchange {
-    Submitted(Result<Submitted, Reply>, Option<Box<Parts>>),
-    Upload(Box<Upload>),
+/// The reply to a request. Hyper moves the service's future several times, so
+/// only what each request needs is in it.
+pub(crate) enum Replying {
+    /// The driver has the request. A large head goes with the first poll.
+    Queued(oneshot::Receiver<Reply>, Option<Box<Parts>>),
+    Uploading(Pin<Box<dyn Future<Output = Reply> + Send>>),
+    Refused(Option<Box<(Reply, Parts)>>),
+}
+
+impl Future for Replying {
+    type Output = Reply;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Reply> {
+        match self.get_mut() {
+            Self::Queued(reply, head) => {
+                *head = None;
+                Pin::new(reply).poll(cx).map(|reply| reply.unwrap_or_else(|_| error(500)))
+            }
+            Self::Uploading(reply) => reply.as_mut().poll(cx),
+            Self::Refused(refused) => {
+                let (reply, _head) = *refused.take().expect("polled after completion");
+                Poll::Ready(reply)
+            }
+        }
+    }
 }
 
 /// Call this in Hyper's service function, not in the future it returns. The
@@ -2022,40 +2043,30 @@ fn request(
     timeout: Duration,
     tls: Option<&Arc<PeerTls>>,
     link: &Arc<Link>,
-) -> impl Future<Output = Reply> + use<> {
+) -> Replying {
     let upgrade = upgrade::prepare(&mut req);
     let (parts, body) = req.into_parts();
-    let exchange = if !valid_host(&parts.headers) {
-        Exchange::Submitted(Err(error(400)), Some(Box::new(parts)))
-    } else if body.is_end_stream() {
+    // Hyper replaces the buffer of a large or refused head, as it would for
+    // any head that is still alive.
+    if !valid_host(&parts.headers) {
+        return Replying::Refused(Some(Box::new((error(400), parts))));
+    }
+    if body.is_end_stream() {
         let tls = tls.map(|tls| &**tls);
-        let result = submit(target, peer, &parts, Bytes::new(), None, upgrade, tx, timeout, tls, link);
-        // Hyper then replaces the buffer of a large or refused head, as it
-        // would for any head that is still alive.
-        let keep = result.as_ref().map_or(true, |request| request.large);
-        Exchange::Submitted(result, keep.then(|| Box::new(parts)))
-    } else {
-        Exchange::Upload(Box::new(Upload {
-            parts,
-            body,
-            tx: tx.clone(),
-            tls: tls.cloned(),
-            link: link.clone(),
-        }))
-    };
-    async move {
-        let result = match exchange {
-            Exchange::Submitted(result, head) => {
-                drop(head);
-                result
+        return match submit(target, peer, &parts, Bytes::new(), None, upgrade, tx, timeout, tls, link) {
+            Ok(request) => {
+                Replying::Queued(request.reply, request.large.then(|| Box::new(parts)))
             }
-            Exchange::Upload(upload) => submit_upload(target, peer, *upload, timeout).await,
+            Err(reply) => Replying::Refused(Some(Box::new((reply, parts)))),
         };
-        match result {
+    }
+    let upload = Upload { parts, body, tx: tx.clone(), tls: tls.cloned(), link: link.clone() };
+    Replying::Uploading(Box::pin(async move {
+        match submit_upload(target, peer, upload, timeout).await {
             Ok(request) => request.reply.await.unwrap_or_else(|_| error(500)),
             Err(reply) => reply,
         }
-    }
+    }))
 }
 
 #[inline]
@@ -2500,7 +2511,7 @@ impl Client {
         timeout: Duration,
         tls: Option<&Arc<PeerTls>>,
         link: &Arc<Link>,
-    ) -> impl Future<Output = Reply> + use<> {
+    ) -> Replying {
         request(self.listener, peer, req, &self.tx, timeout, tls, link)
     }
 }

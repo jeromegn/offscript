@@ -43,6 +43,7 @@ use tokio_util::either::Either;
 
 #[cfg(not(offscript_compact))]
 mod node;
+mod rare;
 
 type Key = (usize, u32);
 type ResponseSender = oneshot::Sender<(u16, Vec<(String, String)>, Option<Bytes>)>;
