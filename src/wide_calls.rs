@@ -217,7 +217,7 @@ pub(crate) fn lower(
         // ABI. Loops need neither: the slots are ordinary parameters.
         let self_tail = crate::call_arguments::contains_self_return_call(&original.body.borrow(), name);
         if self_tail
-            && !crate::call_arguments::self_calls(&mut original.body.borrow().clone(), name, None, WIDTH)
+            && !crate::call_arguments::self_calls(&mut original.body.borrow().clone(), name, None, WIDTH, false)
         {
             table.push(FALLBACK.into());
             continue;
@@ -240,7 +240,7 @@ pub(crate) fn lower(
         slots(&mut wide);
         if self_tail {
             let mut body = wide.body.borrow().iter().map(W::deep_clone).collect::<Vec<_>>();
-            let rewritten = crate::call_arguments::self_calls(&mut body, name, Some(&format!("${wide_name}")), WIDTH);
+            let rewritten = crate::call_arguments::self_calls(&mut body, name, Some(&format!("${wide_name}")), WIDTH, false);
             ensure!(rewritten, "wide self-call proof changed");
             wide.set_body(body);
         }

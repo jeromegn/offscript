@@ -1,4 +1,4 @@
-# Native ticks and event listeners
+# Native ticks, immediates and event listeners
 
 Rendering one Next.js page calls `process.nextTick` about 55 times, adds 84
 event listeners and removes 70, all through JavaScript in the Node prelude. The
@@ -28,6 +28,17 @@ JavaScript, and nothing is queued once the process is exiting. For that,
 listener and one. Every condition is checked before the first write, so a
 refusal has no effect and the prelude's code runs from the start. On Next HTML
 they take 69 of 84 additions and 66 of 70 removals.
+
+## `setImmediate`
+
+Node runs all immediates that are due as one batch. A batch was a web timer of
+0 ms: a timer record, its entry in the id table and two host calls. If no other
+timer may be due first, the event loop now starts the batch itself after the
+microtasks (`fs_batch_poll`). Ordering stays Node's
+(`tests/js/wave12-immediate-batches.js`), and a long chain of immediates no
+longer waits 4 ms for each one, as nested web timers do.
+
+Nuxt JSON, one worker: -1.6% instructions, +2.2% requests per second.
 
 ## Measured
 

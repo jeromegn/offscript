@@ -176,6 +176,7 @@ mod type_hints;
 mod typed_calls;
 #[cfg(all(feature = "test262-cache", target_os = "linux"))]
 mod test262_cache;
+mod runtime_entries;
 #[cfg(unix)]
 mod runtime_cache;
 /// Off Unix there is no runtime cache (`units::FileStore` is its stand-in).

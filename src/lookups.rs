@@ -3274,7 +3274,7 @@ fn install_compact_runtime_paths(module: &mut WatModule) -> Result<()> {
 /// Keep `name`'s original body as `{name}_general` and give `name` the
 /// guarded fast path `body`, whose fallback tail-calls the original with the
 /// same arguments. Idempotent: whole modules install the site paths twice.
-fn guard_runtime_path(module: &mut WatModule, name: &str, params: &[&str], locals: &[(&str, WasmType)], body: &str) -> Result<()> {
+pub(crate) fn guard_runtime_path(module: &mut WatModule, name: &str, params: &[&str], locals: &[(&str, WasmType)], body: &str) -> Result<()> {
     let general = format!("{name}_general");
     if module.get_function(&general).is_some() {
         return Ok(());
@@ -4218,6 +4218,9 @@ pub(crate) fn install(
     reverse_lookup(module, units)?;
     builtin_names(module)?;
     install_megamorphic_cache(module, units)?;
+    if units {
+        crate::runtime_entries::install(module)?;
+    }
     let size = i32::try_from(index.len() / 8)?;
     let (offset, _) = module.add_data(index);
     constant(module, "$fs_string_index_offset", i32::try_from(offset)?);

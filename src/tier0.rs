@@ -5445,6 +5445,8 @@ pub(crate) fn tail_forward_property_calls(module: &mut WatModule) {
     // frames before the re-entry, including on a throwing trap.
     for (caller, target) in [
         ("get_property_or_array_value", "$fs_get_property_or_array_value_general"),
+        // Its complete body, behind an entry of src/runtime_entries.rs.
+        ("get_property_or_array_value_general", "$fs_get_property_or_array_value_general"),
         ("get_property_value_str", "$get_property_value"),
         ("call_function", "$fs_call_explicit"),
         ("set_property_value_str", "$set_property_value"),

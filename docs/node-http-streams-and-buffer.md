@@ -21,6 +21,13 @@ Streams, `Buffer`, and built-in prototype guards in Node compatibility mode.
   coalescing, and fused final-chunk EOF (`op 39`) backed by a 64 KiB host
   `StreamWindow`.
 
+- **Events of an idle connection:** shutdown, a closed peer and the end of the
+  accept loop are futures that each poll of the connection used to poll too,
+  which takes a lock and registers a waker every time. `src/http/server/rare.rs`
+  polls them only after their own waker ran. A connection has one timer, which is
+  armed again only when it fires too early. Nuxt JSON, one worker: -1.8%
+  instructions, -4.9% cycles, +3.9% requests per second.
+
 ## Low-allocation Web Streams & Fetch
 
 - Default `ReadableStream` and `WritableStream` queues use bounded flat arrays

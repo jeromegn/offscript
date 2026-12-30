@@ -726,26 +726,11 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
         ),
         ("to_string", vec![T::Anyref], "local.get $a0 call $ToString"),
         ("to_number", vec![T::Anyref], "local.get $a0 call $ToNumber"),
-        (
-            "call0",
-            vec![T::Anyref, T::Anyref],
-            "local.get $a0 local.get $a1 call $create_arguments_0 ref.null any call $call_function",
-        ),
-        (
-            "call1",
-            vec![T::Anyref, T::Anyref, T::Anyref],
-            "local.get $a0 local.get $a1 local.get $a2 call $create_arguments_1 ref.null any call $call_function",
-        ),
-        (
-            "call2",
-            vec![T::Anyref, T::Anyref, T::Anyref, T::Anyref],
-            "local.get $a0 local.get $a1 local.get $a2 local.get $a3 call $create_arguments_2 ref.null any call $call_function",
-        ),
-        (
-            "call3",
-            vec![T::Anyref, T::Anyref, T::Anyref, T::Anyref, T::Anyref],
-            "local.get $a0 local.get $a1 local.get $a2 local.get $a3 local.get $a4 call $create_arguments_3 ref.null any call $call_function",
-        ),
+        // Their bodies are the instructions built below, not text.
+        ("call0", vec![T::Anyref; 2], ""),
+        ("call1", vec![T::Anyref; 3], ""),
+        ("call2", vec![T::Anyref; 4], ""),
+        ("call3", vec![T::Anyref; 5], ""),
         (
             "iterator_helper",
             vec![T::Anyref, T::Anyref],
@@ -921,7 +906,18 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             }
             function.add_instruction(W::local_set(local));
         }
-        function.add_instruction(W::Identifier(body.into()));
+        if let Some(arity) = name.strip_prefix("call").and_then(|arity| arity.parse::<usize>().ok()) {
+            // Instructions, not text, so that call_arguments::reentry_calls
+            // finds the call and passes its operands without a list.
+            function.add_instructions((0..arity + 2).map(|index| W::local_get(format!("$a{index}"))).collect::<Vec<_>>());
+            function.add_instructions(vec![
+                W::call(format!("$create_arguments_{arity}")),
+                W::ref_null_any(),
+                W::call("$call_function"),
+            ]);
+        } else {
+            function.add_instruction(W::Identifier(body.into()));
+        }
         m.add_function(function);
         let (key, _) = m.add_data(name.encode_utf16().flat_map(u16::to_le_bytes).collect());
         // Date.prototype's getters are named for their methods.

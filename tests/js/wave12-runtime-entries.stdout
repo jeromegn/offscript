@@ -1,0 +1,68 @@
+text: a,b,c,,,,a,,
+text: d,é,j,à,,,d,,
+text: 日,本,語,,,,日,,
+text: ,,,,,,,,
+text: x,x,x,y,€,,x,,
+text: l,e,f,t,e,,l,,
+text past the end: inherited h
+text past the end: undefined
+boxed text: b undefined
+array: 1,,three,,,,,
+array hole: from the prototype 2.5 from the prototype
+array hole: undefined
+sparse: far undefined negative undefined
+modules: module 8265,module 4022,module 484,module 7,module 0,module 255,module 256,module 1000001,module -1,module -484,,
+modules by text: module 8265 module -1 0,7,255,256,484,4022,8265,1000001,-1,-484
+modules changed: getter true undefined
+inherited modules: module 8265 own undefined
+root module: root root root
+root module: undefined
+number receivers: undefined undefined undefined undefined
+missing receiver: TypeError
+missing receiver: TypeError
+symbol: ,,,,,,
+symbol on a prototype: base,base,,,,,
+symbol on the root: base,base,root,root,root,root,root
+symbol deleted: root,root,root,root,root,root,root
+symbol deleted: ,,,,,,
+symbol by a new prototype: replaced,replaced,,,,,
+symbol by the old prototype: ,,,,,,
+symbol getter: getter true getter true
+symbol by a proxy: trap trap Symbol(mark),true,Symbol(mark),true
+symbol: ,,,,,,
+added: 1 1 1
+setter: 0 0
+read-only: 0
+added: 1 1
+closed: false
+global: ,,
+global: 3,20,23,
+global: ,3,20,23,
+global: again,3,20,23,present
+global: root root
+global: undefined undefined
+global getter: true
+instanceof: 0000100000001 0000000000000 0010000000000 0001000000000 1011111000011 0000010000000 0000001000000
+instanceof, a new prototype property: 0000100000001 0000000000000 0001000000000 0001000000000 1011111000011 0000010000000 0000001000000
+instanceof, a new prototype: true false true
+instanceof, own hasInstance: true false
+instanceof, inherited hasInstance: false true
+instanceof, bound: true false
+instanceof, no constructor: TypeError
+instanceof, no constructor: TypeError
+instanceof, no constructor: TypeError
+instanceof, no constructor: TypeError
+views: 360 360
+kinds: 140
+other receivers: 60 64 own undefined
+subclasses: 6 -1 7
+own property: own 10
+resizable: 8 4
+resized: 20 4
+shrunk: 6 0
+attached: 12
+detached: 0
+patched subclass: patched 16
+restored: 10
+replaced accessor: replaced replaced
+restored: 10 16

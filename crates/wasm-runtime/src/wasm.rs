@@ -7256,6 +7256,38 @@ pub fn generate_module() -> WatModule {
             return fs_format_integer(value);
         }
 
+        // The property key text of an integer that is outside the decimal
+        // pool: module numbers (`cache[8265]`) and the like. A pooled String
+        // keeps its canonical name, so a repeated key is neither formatted
+        // nor looked up again. 64 direct-mapped Strings of at most 11 units.
+        // Only the entries of src/runtime_entries.rs use it.
+        static mut fs_key_strings: Nullable<StringArray> = null;
+        static mut fs_key_numbers: Nullable<I32Array> = null;
+
+        fn fs_key_string(value: i32) -> String {
+            if value >= 0 && value < 256 { return fs_integer_string(value); }
+            let at: i32 = (value ^ (value >> 6)) & 63;
+            if !ref_test!(fs_key_strings, null) {
+                let strings: StringArray = fs_key_strings as StringArray;
+                let numbers: I32Array = fs_key_numbers as I32Array;
+                if numbers[at] == value {
+                    let found: Nullable<String> = strings[at];
+                    if !ref_test!(found, null) { return found as String; }
+                }
+            } else {
+                let fresh: StringArray = [null; 64];
+                let fresh_numbers: I32Array = [0; 64];
+                fs_key_strings = fresh;
+                fs_key_numbers = fresh_numbers;
+            }
+            let text: String = fs_format_integer(value);
+            let strings: StringArray = fs_key_strings as StringArray;
+            let numbers: I32Array = fs_key_numbers as I32Array;
+            strings[at] = text;
+            numbers[at] = value;
+            return text;
+        }
+
         fn fs_decimal_string_fill(value: i32, strings: StringArray) -> String {
             let anchor: Nullable<String> = strings[246];
             let storage: Nullable<StringBytes> = null;
@@ -48026,6 +48058,140 @@ pub fn generate_module() -> WatModule {
             return null;
         }
 
+        // Proofs that a prototype chain of plain Objects lacks a symbol, as
+        // fs_chain_misses keeps them for names: 128 rows of the symbol's
+        // identity number, the first prototype's, the watch epoch (which a
+        // changed prototype advances; negative when the chain has the symbol
+        // or cannot be proved) and the symbol epoch, which a symbol added to a
+        // watched map advances. Integers only: no symbol or prototype is
+        // retained. Only the entries of src/runtime_entries.rs use them.
+        static mut fs_symbol_epoch: i32 = 1;
+        static mut fs_symbol_misses: Nullable<I32Array> = null;
+
+        fn fs_symbol_bump() {
+            if fs_symbol_epoch > 0 {
+                fs_symbol_epoch += 1;
+                if fs_symbol_epoch == 2147483647 { fs_symbol_epoch = -1; }
+            }
+        }
+
+        fn fs_symbol_identity(key: Symbol) -> i32 {
+            if key.identity == 0 {
+                if fs_collection_identity >= FS_MAP_ID_MASK - 1 { fs_watch_disable(); return 0; }
+                fs_collection_identity += 1;
+                key.identity = fs_collection_identity;
+            }
+            return key.identity;
+        }
+
+        // propertymap_get_sym with a hint for long lists, such as that of
+        // globalThis, where libraries keep state under registered symbols:
+        // the slot at which each of 64 symbols was last found. The slot's
+        // key decides, so a deletion needs no invalidation.
+        static mut fs_symbol_slots: Nullable<I32Array> = null;
+
+        fn fs_find_symbol(map: PropertyMap, key: Symbol) -> Nullable<Property> {
+            let state: anyref = map.interner;
+            if !ref_test!(state, Interner) { return null; }
+            let cold: Interner = state as Interner;
+            let entries: SymPropertyEntriesArray = cold.sym_entries;
+            let size: i32 = cold.sym_size;
+            if size > 6 && !ref_test!(fs_symbol_slots, null) {
+                let hints: I32Array = fs_symbol_slots as I32Array;
+                let hint: i32 = hints[key.identity & 63];
+                if hint < size {
+                    let likely: SymPropertyMapEntry = entries[hint] as SymPropertyMapEntry;
+                    if likely.key == key { return likely.value; }
+                }
+            }
+            let i: i32 = 0;
+            while i < size {
+                let entry: SymPropertyMapEntry = entries[i] as SymPropertyMapEntry;
+                if entry.key == key {
+                    if i > 5 {
+                        if ref_test!(fs_symbol_slots, null) {
+                            let fresh: I32Array = [0; 64];
+                            fs_symbol_slots = fresh;
+                        }
+                        let slots: I32Array = fs_symbol_slots as I32Array;
+                        slots[fs_symbol_identity(key) & 63] = i;
+                    }
+                    return entry.value;
+                }
+                i += 1;
+            }
+            return null;
+        }
+
+        // The map that holds the symbols of a chain's first level: a plain
+        // Object's own, or globalThis's.
+        fn fs_symbol_chain_lacks(parent: anyref, key: Symbol) -> i32 {
+            if ref_test!(parent, Object) { return fs_symbol_map_lacks(parent, parent as Object, key); }
+            if ref_test!(parent, GlobalThis) { return fs_symbol_map_lacks(parent, (parent as GlobalThis).properties, key); }
+            return 0;
+        }
+
+        fn fs_symbol_map_lacks(parent: anyref, map: PropertyMap, key: Symbol) -> i32 {
+            let misses: Nullable<I32Array> = fs_symbol_misses;
+            if ref_test!(misses, null) { return fs_symbol_chain_prove(parent, map, key); }
+            let rows: I32Array = misses as I32Array;
+            let id: i32 = map.identity & FS_MAP_ID_MASK;
+            let symbol: i32 = key.identity;
+            let at: i32 = (((symbol * 5) ^ id) & 127) * 4;
+            if symbol != 0 && rows[at] == symbol && rows[at + 1] == id && rows[at + 3] == fs_symbol_epoch {
+                let proof: i32 = rows[at + 2];
+                if proof == fs_watch_epoch { return proof > 0; }
+                if proof == 0 - fs_watch_epoch { return 0; }
+            }
+            return fs_symbol_chain_prove(parent, map, key);
+        }
+
+        fn fs_symbol_chain_prove(first: anyref, map: PropertyMap, key: Symbol) -> i32 {
+            if fs_watch_epoch <= 0 || fs_symbol_epoch <= 0 { return 0; }
+            let absent: i32 = 0;
+            let current: anyref = first;
+            let above: anyref = null;
+            if ref_test!(first, GlobalThis) {
+                above = (first as GlobalThis).own_prototype;
+                current = null;
+                if ref_test!(propertymap_get_sym(map, key), null) { current = above; }
+                else { current = map; }
+            } else { above = map.own_prototype; }
+            let depth: i32 = 0;
+            while depth < 8 {
+                if !ref_test!(current, Object) { absent = is_null_or_undefined(current); break; }
+                let level: Object = current as Object;
+                if !ref_test!(level.value, null) { break; }
+                if !ref_test!(propertymap_get_sym(level, key), null) { break; }
+                current = level.own_prototype;
+                depth += 1;
+            }
+            // A chain that has the symbol is remembered by its first level
+            // only: the ordinary walk decides that read in any case.
+            let id: i32 = fs_watch_map(map);
+            if absent {
+                while ref_test!(above, Object) {
+                    let watched: Object = above as Object;
+                    if fs_watch_map(watched) == 0 { return 0; }
+                    above = watched.own_prototype;
+                }
+            }
+            let symbol: i32 = fs_symbol_identity(key);
+            let epoch: i32 = fs_watch_epoch;
+            if epoch <= 0 || id == 0 { return 0; }
+            if ref_test!(fs_symbol_misses, null) {
+                let fresh: I32Array = [0; 512];
+                fs_symbol_misses = fresh;
+            }
+            let rows: I32Array = fs_symbol_misses as I32Array;
+            let at: i32 = (((symbol * 5) ^ id) & 127) * 4;
+            rows[at] = symbol;
+            rows[at + 1] = id;
+            if absent { rows[at + 2] = epoch; } else { rows[at + 2] = 0 - epoch; }
+            rows[at + 3] = fs_symbol_epoch;
+            return absent;
+        }
+
         // A map-local integer is valid only on this receiver. An own hit
         // needs neither the Store name index nor another prototype walk.
         fn fs_own_string_entry(map: PropertyMap, key: String) -> Nullable<Property> {
@@ -55982,7 +56148,7 @@ pub fn generate_module() -> WatModule {
                     }
                     if offset != 0 {
                         fs_remember_name(str, recent, offset);
-                    } else if length <= 64 {
+                    } else if length <= 256 {
                         if fs_units_capacity(str.data) <= 256 {
                             if len!(fs_name_miss_strings) != 1024 {
                                 fs_name_miss_strings = [null; 1024];
