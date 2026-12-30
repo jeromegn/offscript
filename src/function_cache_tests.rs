@@ -462,3 +462,72 @@ fn function_cache_full_tier_keys_prepared_memory_context() {
         110
     );
 }
+
+/// The same body in modules whose instances keep type indices, copied globals
+/// and an import's context in other places must not share code.
+#[test]
+fn function_cache_rejects_moved_instance_data() {
+    // Run "f" of the module, whose imports are "it" of the providers.
+    let run = |cache: &Arc<Cache>, wat: &str, providers: &[&str]| {
+        let mut config = config(cache);
+        // Otherwise the type indices are constants in the code.
+        config.offscript_reserved_type_ids(0);
+        let engine = Engine::new(&config).unwrap();
+        let mut store = Store::new(&engine, ());
+        let imports: Vec<_> = providers.iter().map(|provider| {
+            let module = compile(&engine, provider);
+            let provider = Instance::new(&mut store, &module, &[]).unwrap();
+            provider.get_export(&mut store, "it").unwrap()
+        }).collect();
+        let module = compile(&engine, wat);
+        // A single provider is behind every import.
+        let imports: Vec<_> = module.imports().enumerate()
+            .map(|(index, _)| imports[index.min(imports.len() - 1)].clone()).collect();
+        let instance = Instance::new(&mut store, &module, &imports).unwrap();
+        let f = instance.get_typed_func::<(), i32>(&mut store, "f").unwrap();
+        f.call(&mut store, ()).unwrap()
+    };
+    // The results of two modules, the second compiled with the first's cache.
+    let both = |[first, second]: [(&str, &[&str]); 2]| {
+        let cache = Arc::default();
+        (run(&cache, first.0, first.1), run(&cache, second.0, second.1))
+    };
+    let more = "(global (mut i64) (i64.const -1)) (global (mut i64) (i64.const -1)) (global (mut i64) (i64.const -1))";
+    // The function that allocates differs, so only the test can be stale.
+    let types = |more: &str| format!(
+        r#"(module
+            (type $s (struct (field i32))) (type $t (struct (field i64)))
+            (global $g (mut anyref) (ref.null any)) {more}
+            (func $make (global.set $g (struct.new $s (i32.const {}))))
+            (func (export "f") (result i32)
+                (call $make)
+                (i32.add (ref.test (ref $s) (global.get $g))
+                    (i32.mul (i32.const 2) (ref.test (ref $t) (global.get $g))))))"#,
+        more.len()
+    );
+    let globals = |more: &str| format!(
+        r#"(module (import "m" "it" (global i32)) {more}
+            (func (export "f") (result i32) global.get 0))"#
+    );
+    let number = r#"(module (global (export "it") i32 (i32.const 42)))"#;
+    let calls = |promise: &str| format!(
+        r#"(module (import "m" "it" (func (result i32))) (import "n" "it" (func (result i32)))
+            (func (export "f") (result i32) call 1) {promise})"#
+    );
+    let function = |n: i32| format!(
+        r#"(module (global $g (mut i32) (i32.const {n})) (func (export "it") (result i32) global.get $g))"#
+    );
+    let one_instance = r#"(@custom "offscript.one-instance-imports.v1" "\03")"#;
+    assert_eq!(
+        [
+            both([(&types(""), &[]), (&types(more), &[])]),
+            both([(&globals(""), &[number]), (&globals(more), &[number])]),
+            both([
+                (&calls(one_instance), &[&function(1)]),
+                (&calls(""), &[&function(10), &function(20)]),
+            ]),
+        ],
+        [(1, 1), (42, 42), (1, 20)],
+        "a type index, a copied global and the context of an import"
+    );
+}
