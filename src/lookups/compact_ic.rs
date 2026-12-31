@@ -69,6 +69,8 @@ pub(crate) enum HarvestedKind {
     OwnGetter,
     ProtoData,
     ProtoGetter,
+    /// Neither the receiver nor its watched prototype chain has the name.
+    Absent,
 }
 
 /// Constant-shape property/method/getter fast path harvested from a retiring
@@ -231,6 +233,19 @@ pub(crate) fn harvest_read_or_method_cell(cell: &[u8], is_method: bool) -> Optio
             kind: HarvestedKind::OwnGetter,
             shape1: -primary,
             slot1: primary_slot,
+            shape2: None,
+            key_offset: 0,
+        });
+    }
+    if !is_method
+        && primary == 0
+        && (512..1024).contains(&word(20))
+        && (1..=61439).contains(&word(8))
+    {
+        return Some(HarvestedOwn {
+            kind: HarvestedKind::Absent,
+            shape1: word(8),
+            slot1: 0,
             shape2: None,
             key_offset: 0,
         });
@@ -435,6 +450,8 @@ pub(super) const DONE: &str = "$fs_cic_done";
 const MISS: &str = "$fs_cic_miss";
 const CAST: &str = "$fs_cic_cast";
 const OBJ: &str = "$fs_cic_obj";
+/// A receiver that the site had on the stack only.
+const RECV: &str = "$fs_cic_recv";
 const PROTO: &str = "$fs_cic_proto";
 const SITE: &str = "$fs_cic_site";
 const SHAPE: &str = "$fs_cic_shape";
@@ -702,6 +719,11 @@ fn candidate_at(
                 W::LocalTee(copy) if is_anyref(function, copy) => {
                     (recv_at, copy.clone(), copy.clone(), Some(W::LocalSet(copy.clone())))
                 }
+                // Whatever pushed it, the receiver is on top of the stack
+                // where the name is pushed. Only a site that ran gets a copy.
+                _ if harvested.is_some() => {
+                    (name_at, RECV.into(), RECV.into(), Some(W::local_set(RECV)))
+                }
                 _ => return None,
             };
             let call_op = if is_local {
@@ -877,12 +899,18 @@ enum EmitMode {
     Standalone { save_shape: bool },
 }
 
+/// The internal values of an Object that reads properties its own way:
+/// everything `fs_plain_object_value` rejects, and all typed arrays.
+const EXOTIC_VALUES: [&str; 4] = ["$ProxyRecord", "$Uint8ArrayRecord", "$String", "$StaticString"];
+const INNER: &str = "$fs_cic_inner";
+
 fn emit_special_harvested_site(
     cand: &Candidate,
     mode: EmitMode,
     h: HarvestedOwn,
     words: &[String; 2],
     anyref_array: bool,
+    ordinary_values: bool,
     invalidate_shape_on_miss: bool,
 ) -> Vec<W> {
     let [s1, s2] = words;
@@ -919,7 +947,20 @@ fn emit_special_harvested_site(
             )));
         }
     }
-    let val_ok = if anyref_array {
+    // As the runtime's method entry: a Map, a Set, a RegExp or a TextEncoder
+    // reads like a plain object. The other internal values do not.
+    let val_ok = if ordinary_values && cand.kind == SiteKind::Method && h.kind == HarvestedKind::ProtoData {
+        format!(
+            "local.get {OBJ} struct.get $Object $value
+             (block $fs_cic_ord (param anyref)
+               br_on_null $fs_cic_ord
+               local.tee $fs_cic_inner ref.test (ref $CollectionTable) br_if $fs_cic_ord
+               {others})",
+            others = EXOTIC_VALUES
+                .map(|ty| format!("local.get $fs_cic_inner ref.test (ref {ty}) br_if {MISS}"))
+                .join(" "),
+        )
+    } else if anyref_array {
         format!(
             "local.get {OBJ} struct.get $Object $value
              (block $fs_cic_ord (param anyref)
@@ -1005,6 +1046,21 @@ fn emit_special_harvested_site(
                 src = cand.orig_recv,
             )));
         }
+        HarvestedKind::Absent => {
+            hit.push(raw(&recv_check));
+            hit.push(cand.cell_op.clone());
+            hit.push(raw(&format!(
+                "local.tee {SITE} i32.load offset=16 global.get $fs_watch_epoch i32.ne br_if {MISS}
+                 local.get {SITE} i32.load offset=20 i32.const 512 i32.sub i32.const 512 i32.ge_u br_if {MISS}
+                 (block $fs_cic_pcast (result (ref $Object))
+                   local.get {OBJ} struct.get $Object $own_prototype
+                   br_on_cast $fs_cic_pcast anyref (ref $Object) drop br {MISS})
+                 struct.get $PropertyMap $identity i32.const 1610612735 i32.and
+                 local.get {SITE} i32.load offset=12 i32.const 1073741824 i32.or
+                 i32.ne br_if {MISS}
+                 ref.null any"
+            )));
+        }
         HarvestedKind::OwnData => unreachable!(),
     }
     match cand.kind {
@@ -1064,12 +1120,13 @@ fn emit_site(
     words: &[String; 2],
     multi_recv: bool,
     anyref_array: bool,
+    ordinary_values: bool,
     had_live_shape: bool,
 ) -> Vec<W> {
     if let Some(h) = cand.harvested
         && h.kind != HarvestedKind::OwnData
     {
-        return emit_special_harvested_site(cand, mode, h, words, anyref_array, had_live_shape);
+        return emit_special_harvested_site(cand, mode, h, words, anyref_array, ordinary_values, had_live_shape);
     }
     let [s1, s2] = words;
     let mut hit = Vec::new();
@@ -1337,6 +1394,8 @@ struct Rewriter<'a> {
     harvested_cells: Option<&'a BTreeMap<i32, HarvestedOwn>>,
     has_call_getter: bool,
     anyref_array: bool,
+    /// The unit can name every type that `EXOTIC_VALUES` tests for.
+    ordinary_values: bool,
     chosen: BTreeSet<usize>,
     /// Canonical receiver local -> `(po_slot_index, needs_reset, count >= 4)`.
     po_map: NameMap<(usize, bool, bool)>,
@@ -1346,6 +1405,7 @@ struct Rewriter<'a> {
     used_shape: bool,
     used_split: bool,
     used_proto: bool,
+    used_recv: bool,
     next: usize,
     stats: Stats,
 }
@@ -1384,6 +1444,7 @@ impl Rewriter<'_> {
                     {
                         self.used_proto = true;
                     }
+                    self.used_recv |= cand.canonical.as_str() == RECV;
                     let po_slot = self.po_map.get(&cand.canonical).copied();
                     let multi_recv = po_slot.is_some_and(|(_, _, m)| m);
                     let can_reuse_shape = !is_special
@@ -1437,7 +1498,7 @@ impl Rewriter<'_> {
                         _ => Default::default(),
                     };
                     let replacement =
-                        emit_site(&cand, mode, &words, multi_recv, self.anyref_array, had_live_shape);
+                        emit_site(&cand, mode, &words, multi_recv, self.anyref_array, self.ordinary_values, had_live_shape);
                     if cand.kind.is_read_like() {
                         self.stats.reads += 1;
                     } else {
@@ -2040,6 +2101,10 @@ pub(crate) fn run_sites(
     let has_call_getter = module.is_frozen("fs_call_getter")
         || module.get_function("fs_call_getter").is_some();
     let anyref_array = module.get_type_by_name("$AnyrefArray").is_some();
+    let ordinary_values = EXOTIC_VALUES
+        .iter()
+        .chain(&["$CollectionTable"])
+        .all(|ty| module.get_type_by_name(ty).is_some());
     let body_count = module
         .own_function_values()
         .filter(|f| body_name(&f.name).is_some())
@@ -2062,7 +2127,7 @@ pub(crate) fn run_sites(
             survey(&function.body.borrow(), false, 0, function, harvested_cells, has_call_getter, &mut surveyed);
         }
         let mut recv_counts: NameMap<usize> = NameMap::default();
-        for s in &surveyed {
+        for s in surveyed.iter().filter(|s| s.receiver.as_str() != RECV) {
             *recv_counts.entry(s.receiver.clone()).or_default() += 1;
         }
         let fn_has_harvested = surveyed.iter().any(|s| s.harvested || s.non_own_harvested);
@@ -2114,7 +2179,7 @@ pub(crate) fn run_sites(
             continue;
         }
         let mut chosen_counts: NameMap<usize> = NameMap::default();
-        for &idx in &chosen {
+        for &idx in chosen.iter().filter(|&&idx| surveyed[idx].receiver.as_str() != RECV) {
             *chosen_counts.entry(surveyed[idx].receiver.clone()).or_default() += 1;
         }
         let mut writes: NameMap<usize> = NameMap::default();
@@ -2148,6 +2213,7 @@ pub(crate) fn run_sites(
             harvested_cells,
             has_call_getter,
             anyref_array,
+            ordinary_values,
             chosen,
             po_map,
             constants: &mut *constants,
@@ -2155,6 +2221,7 @@ pub(crate) fn run_sites(
             used_shape: false,
             used_split: false,
             used_proto: false,
+            used_recv: false,
             next: 0,
             stats: Stats::default(),
         };
@@ -2166,6 +2233,7 @@ pub(crate) fn run_sites(
         let used_shape = rewriter.used_shape;
         let used_split = rewriter.used_split;
         let used_proto = rewriter.used_proto;
+        let used_recv = rewriter.used_recv;
         if done.reads + done.stores == 0 {
             continue;
         }
@@ -2178,6 +2246,12 @@ pub(crate) fn run_sites(
         function.add_local_exact(SITE, T::I32);
         if used_proto {
             function.add_local_exact(PROTO, T::ref_null("$Object"));
+        }
+        if used_recv {
+            function.add_local_exact(RECV, T::Anyref);
+        }
+        if used_proto && ordinary_values {
+            function.add_local_exact(INNER, T::Anyref);
         }
         if used_shape {
             function.add_local_exact(SHAPE, T::I32);
@@ -2537,5 +2611,65 @@ mod tests {
         assert!(text.contains("call $fs_call_getter"), "{text}");
         assert!(text.contains("struct.get $Object $own_prototype"), "{text}");
         assert!(text.contains("(local $fs_cic_proto (ref null $Object))"), "{text}");
+    }
+
+    #[test]
+    fn harvested_absences_and_stack_receivers_specialize_inline() {
+        // A watched chain that lacks the name: `word(20) >= 512`, no own slot.
+        let mut cell = [0u8; 32];
+        cell[8..12].copy_from_slice(&20i32.to_le_bytes());
+        cell[20..24].copy_from_slice(&514i32.to_le_bytes());
+        let absent = harvest_read_or_method_cell(&cell, false).unwrap();
+        assert_eq!(
+            absent,
+            HarvestedOwn { kind: HarvestedKind::Absent, shape1: 20, slot1: 0, shape2: None, key_offset: 0 }
+        );
+        // Not for a call, a dictionary's record, or a site with an own shape too.
+        assert_eq!(harvest_read_or_method_cell(&cell, true), None);
+        let mut other = cell;
+        other[8..12].copy_from_slice(&(-1i32).to_le_bytes());
+        assert_eq!(harvest_read_or_method_cell(&other, false), None);
+        other = cell;
+        other[24..28].copy_from_slice(&7i32.to_le_bytes());
+        assert_ne!(harvest_read_or_method_cell(&other, false).map(|own| own.kind), Some(HarvestedKind::Absent));
+
+        // `f().a` and `f().b`: the receiver is on the stack only.
+        let site = |name, cell| {
+            vec![W::call("$fs_scalar_body_g-1"), W::I32Const(name), W::I32Const(cell), W::call(READ_AT), W::Drop]
+        };
+        let own = HarvestedOwn { kind: HarvestedKind::OwnData, shape1: 42, slot1: 3, shape2: None, key_offset: 0 };
+        let mut m = module([site(10, 32), site(20, 64), site(30, 96)].concat());
+        let stats = run_sites(&mut m, Some(&BTreeMap::from([(32, own), (64, absent)])), &mut Vec::new());
+        assert_eq!((stats.const_specialized, stats.dominated), (2, 0));
+        let text = m.get_function("fs_scalar_body_f-1").unwrap().to_string();
+        assert_eq!(text.matches("(local $fs_cic_recv anyref)").count(), 1, "{text}");
+        // The absence holds for the watch epoch, the count of levels and the prototype.
+        for part in ["offset=16 global.get $fs_watch_epoch", "i32.const 512 i32.ge_u", "struct.get $PropertyMap $identity"] {
+            assert_eq!(text.matches(part).count(), 1, "{part}:\n{text}");
+        }
+        // Every site keeps its general read, the one that never ran as it was.
+        assert_eq!(text.matches("call $fs_read_named_property_at").count(), 3, "{text}");
+    }
+
+    #[test]
+    fn harvested_methods_accept_collections_where_the_types_exist() {
+        let method = HarvestedOwn { kind: HarvestedKind::ProtoData, shape1: 20, slot1: 4, shape2: Some((30, 4)), key_offset: 0 };
+        let body = || vec![W::local_get("$a"), W::I32Const(10), W::I32Const(32), W::call(METHOD_AT), W::Drop];
+        let harvested = BTreeMap::from([(32, method)]);
+        let mut plain = module(body());
+        assert_eq!(run_sites(&mut plain, Some(&harvested), &mut Vec::new()).const_specialized, 1);
+        let text = plain.get_function("fs_scalar_body_f-1").unwrap().to_string();
+        assert!(!text.contains("$CollectionTable"), "{text}");
+
+        let mut m = module(body());
+        for ty in EXOTIC_VALUES.iter().chain(&["$CollectionTable"]) {
+            m.add_type(*ty, T::Struct(Vec::new()));
+        }
+        assert_eq!(run_sites(&mut m, Some(&harvested), &mut Vec::new()).const_specialized, 1);
+        let text = m.get_function("fs_scalar_body_f-1").unwrap().to_string();
+        for ty in EXOTIC_VALUES {
+            assert!(text.contains(&format!("ref.test (ref {ty}) br_if $fs_cic_miss")), "{ty}:\n{text}");
+        }
+        assert!(text.contains("ref.test (ref $CollectionTable) br_if $fs_cic_ord"), "{text}");
     }
 }

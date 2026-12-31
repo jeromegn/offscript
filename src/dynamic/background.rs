@@ -1656,7 +1656,7 @@ enum HarvestedDepKind {
 
 fn harvested_kind_tag(kind: crate::lookups::compact_ic::HarvestedKind) -> u8 {
     use crate::lookups::compact_ic::HarvestedKind::*;
-    match kind { OwnData => 1, OwnGetter => 2, ProtoData => 3, ProtoGetter => 4 }
+    match kind { OwnData => 1, OwnGetter => 2, ProtoData => 3, ProtoGetter => 4, Absent => 5 }
 }
 
 fn append_ic_layout_dependency(
@@ -1734,7 +1734,7 @@ fn decode_ic_layout_dependencies(
                 use crate::lookups::compact_ic::HarvestedKind::*;
                 let Some(&[a, b, c, d, root, slot1, slot2]) = payload.get(cur..cur + 7) else { return Vec::new() };
                 cur += 7;
-                let Some(kind) = [OwnData, OwnGetter, ProtoData, ProtoGetter].into_iter()
+                let Some(kind) = [OwnData, OwnGetter, ProtoData, ProtoGetter, Absent].into_iter()
                     .find(|&kind| harvested_kind_tag(kind) == tag) else { return Vec::new() };
                 Some((u32::from_le_bytes([a, b, c, d]), crate::lookups::compact_ic::SiteForm {
                     kind, root: root != 0, slot1: slot1.into(), slot2: (slot2 != u8::MAX).then_some(slot2.into()),
@@ -1852,6 +1852,8 @@ fn harvested_own_dep_checks(
             Some((HarvestedDepKind::Getter, own.shape1, slot1, own.key_offset)),
             None,
         ],
+        // The site proves from its cell that the prototype chain lacks it too.
+        HarvestedKind::Absent => [Some((HarvestedDepKind::Absent, own.shape1, 0, own.key_offset)), None],
         HarvestedKind::ProtoData => [
             Some((HarvestedDepKind::Absent, own.shape1, 0, own.key_offset)),
             own.shape2.and_then(|(ps, pslot)| {
