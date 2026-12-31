@@ -27,8 +27,8 @@ QuickJS-NG’s median and take the geometric mean of those ratios.
 
 The command runs all cases sequentially. For the published split across
 CPUs 2–5, use `--benchmarks` with the groups in
-[the recording](results/a67390f01/zoo.json) under `sources`. Give each
-group a separate output directory. [Extra repeats](results/a67390f01/zoo-repeats.json)
+[the recording](results/add7e35ac/zoo.json) under `sources`. Give each
+group a separate output directory. [Extra repeats](results/add7e35ac/zoo-repeats.json)
 are checks and do not enter the chart.
 
 ## Fixed work
@@ -36,7 +36,7 @@ are checks and do not enter the chart.
 This suite needs a C compiler, `perf stat` access and `taskset`. It uses
 native QuickJS-NG 0.16.2 with Bowser’s Wasm configuration, Node.js 26.13.0
 with `--jitless`, Hermes bytecode and Deno 2.9.8 with its JIT.
-[The exact binary and script fingerprints](results/a67390f01/fixed.json)
+[The exact binary and script fingerprints](results/add7e35ac/fixed.json)
 are recorded per workload.
 
 **Choose the reference first.** For the published configuration, set
@@ -62,7 +62,7 @@ Selecting by name excludes the two page captures.
 set -e
 export BENCH_OFFSCRIPT_CACHE="$(mktemp -d "$PWD/target/fixed-cache.XXXXXX")"
 python3 scripts/bench.py tools
-mapfile -t cases < <(python3 -c 'import json; print(*json.load(open("bench/results/a67390f01/fixed.json"))["workloads"], sep="\n")')
+mapfile -t cases < <(python3 -c 'import json; print(*json.load(open("bench/results/add7e35ac/fixed.json"))["workloads"], sep="\n")')
 [[ ${#cases[@]} == 52 ]] || exit 1
 python3 scripts/bench.py fetch "${cases[@]}"
 python3 scripts/bench.py run "${cases[@]}" --offscript "$CLI" \
@@ -104,7 +104,7 @@ python3 bench/report.py target/cached-octane/zoo.json
 
 After priming each script cache, the runner rotates engines over three
 samples. The geometric mean includes 13 throughput scores and excludes
-Splay latency. [The recording](results/a67390f01/cached.json) lists the
+Splay latency. [The recording](results/add7e35ac/cached.json) lists the
 original groups on CPUs 0, 1 and 7. To run one group, append the program
 names after `zoo`.
 
@@ -123,4 +123,4 @@ Each process prints `ok`. The runtime cache is primed for both Offscript
 variants. Only the script cache changes. Five rounds of four launches per
 engine give 20 wall-time and peak RSS samples. Report their medians. Three
 additional instruction-count runs are timed separately.
-[Recorded startup samples](results/a67390f01/startup.json)
+[Recorded startup samples](results/add7e35ac/startup.json)

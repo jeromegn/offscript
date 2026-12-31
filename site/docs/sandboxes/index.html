@@ -117,7 +117,7 @@ fn start_sandbox&lt;T: offscript::embedding::Host&gt;(
     Ok((store, runtime))
 }</code></pre>
 
-<p>In the <a href="../../#sandbox-memory">event processing test</a>, one sandbox used 27.3 MiB of process memory including the shared runtime. With 100 sandboxes the process used 220.3 MiB. The additional 99 averaged 1.95 MiB each after warmup. Measure your own workload before sizing a deployment.</p>
+<p>In the <a href="../../#sandbox-memory">event processing test</a>, one sandbox used 28.7 MiB of process memory including the shared runtime. With 100 sandboxes the process used 229.9 MiB. The additional 99 averaged 2.03 MiB each after warmup. Measure your own workload before sizing a deployment.</p>
 
 <h2 id="reclaim-memory-between-requests">Reclaim memory between requests<a class="hash" href="#reclaim-memory-between-requests" aria-label="Link to Reclaim memory between requests">#</a></h2>
 

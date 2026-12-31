@@ -1,14 +1,13 @@
 # Benchmarks
 
 All benchmarks ran in user space on a Ryzen 9 7950X running Linux x86-64.
-The [December 20, 2026 recordings](../bench/results/a67390f01/) used Offscript
-`a67390f01`. On December 22 we used [development builds](../bench/results/2026-12-22/)
-for standalone HTTP and executable size, and the v0.1.0 release for the
-[Wasm engine comparison](#javascript-engines-in-webassembly). The CLIs were
-static musl builds with embedded runtimes.
+The [December 31, 2026 recordings](../bench/results/add7e35ac/) used Offscript
+`add7e35ac` for every suite. This development build is newer than the
+v0.1.1 release. The CLI was a static musl build with embedded runtimes.
 
 [Run the benchmarks](../bench/README.md) or recompute these tables from the
-saved samples with `python3 bench/report.py`.
+saved samples with `python3 bench/report.py`. [Earlier recordings](../bench/README.md#more-suites)
+use the same format.
 
 ## User-space CatalogPage SSR
 
@@ -20,12 +19,12 @@ compilation at launch. The precompiled row excludes the separate
 
 | Mode | First verified response | Steady requests/s | Range (requests/s) |
 | --- | ---: | ---: | ---: |
-| Default tiering | 85.7 ms | 50,398 | 50,139–50,920 |
-| Whole program | 4,767.1 ms | 54,638 | 53,404–55,107 |
-| Precompiled Wasm | 3,220.4 ms | 63,507 | 62,122–63,932 |
-| Node.js 26.13 | — | 75,981 | 75,637–76,365 |
-| Bun 1.3 | — | 67,777 | 67,158–68,416 |
-| Deno 2.9 | — | 98,245 | 95,180–100,698 |
+| Default tiering | 81.4 ms | 75,946 | 73,556–76,512 |
+| Whole program | 4,853.7 ms | 69,175 | 68,116–70,615 |
+| Precompiled Wasm | 2,988.1 ms | 75,578 | 72,439–76,341 |
+| Node.js 26.13 | — | 77,482 | 74,476–78,061 |
+| Bun 1.3 | — | 66,345 | 64,932–68,975 |
+| Deno 2.9 | — | 98,916 | 95,507–101,293 |
 
 Each mode ran three times with four workers on CPUs 12–15. Three load
 generators on CPUs 6–11 held 128 connections in total. For the table, each Offscript
@@ -39,11 +38,11 @@ reuse and Deno parallel workers. We report only their steady throughput.
 
 Default tiering starts eligible functions in the interpreter and compiles
 hot code as requests arrive. In the first 250 ms of traffic after the
-first verified response, the default served **4,428 requests/s**
-with an empty cache and **47,135 requests/s** after a restart
+first verified response, the default served **4,679 requests/s**
+with an empty cache and **69,882 requests/s** after a restart
 with the same cache. Both are medians of three launches. Empty-cache
-rates varied from 4,156 to 7,530 requests/s in this short window.
-[Per-launch measurements](../bench/results/a67390f01/ssr.json) include the restarts separately.
+rates varied from 4,518 to 5,610 requests/s in this short window.
+[Per-launch measurements](../bench/results/add7e35ac/ssr.json) include the restarts separately.
 
 Install the dependencies in [bench/ssr](../bench/ssr/) with your package
 manager. From that directory, try one server at a time.
@@ -66,10 +65,10 @@ before and after each timed run.
 
 | Server | Plaintext req/s | Plaintext p99 | Plaintext peak RSS | JSON req/s | JSON p99 | JSON peak RSS |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Offscript | 415,440 | 0.59 ms | 27.5 MiB | 248,367 | 0.79 ms | 27.8 MiB |
-| Node.js 26.13.0 | 410,658 | 0.69 ms | 454.5 MiB | 309,946 | 1.00 ms | 450.3 MiB |
-| Bun 1.3.13 | 412,395 | 0.88 ms | 104.2 MiB | 341,346 | 2.85 ms | 118.0 MiB |
-| Deno 2.9.8 | 435,832 | 0.64 ms | 88.1 MiB | 217,307 | 1.86 ms | 370.9 MiB |
+| Offscript | 421,091 | 0.65 ms | 30.7 MiB | 281,770 | 1.58 ms | 33.9 MiB |
+| Node.js 26.13.0 | 403,287 | 0.75 ms | 396.8 MiB | 307,763 | 1.01 ms | 399.8 MiB |
+| Bun 1.3.13 | 413,594 | 0.97 ms | 91.8 MiB | 340,371 | 3.19 ms | 104.6 MiB |
+| Deno 2.9.8 | 430,802 | 0.66 ms | 75.7 MiB | 220,403 | 1.64 ms | 363.1 MiB |
 
 Offscript compiled [the handler](../bench/http/app.js) with
 `offscript compile --runtime http`.
@@ -77,8 +76,9 @@ Bun and Deno ran that handler
 through their Fetch APIs. Node ran an equivalent `node:http` server with
 cluster workers. We launched a fresh server per route, warmed it for
 two seconds and timed five seconds. Peak RSS sums the process high-water
-marks for the server and its children. The plaintext ranges for Offscript,
-Node.js and Bun overlap across the [three rounds](../bench/results/2026-12-22/standalone.json).
+marks for the server and its children. The four median plaintext rates are
+within 7% of each other. The ranges of the [three rounds](../bench/results/add7e35ac/standalone.json)
+do not overlap on either route.
 
 ## Hono HTTP
 
@@ -91,16 +91,18 @@ measurement following the SSR traffic.
 
 | Server | Plaintext req/s | Plaintext p99 | JSON req/s | JSON p99 |
 | --- | ---: | ---: | ---: | ---: |
-| Offscript | 234,349 | 0.86 ms | 142,600 | 1.52 ms |
-| Node.js 26.13.0 | 190,772 | 1.50 ms | 97,008 | 2.85 ms |
-| Bun 1.3.13 | 275,787 | 3.79 ms | 189,261 | 4.97 ms |
-| Deno 2.9.8 | 406,928 | 0.65 ms | 201,856 | 4.03 ms |
+| Offscript | 282,093 | 0.77 ms | 201,719 | 1.01 ms |
+| Node.js 26.13.0 | 195,959 | 1.49 ms | 98,588 | 2.93 ms |
+| Bun 1.3.13 | 271,462 | 4.20 ms | 190,569 | 5.01 ms |
+| Deno 2.9.8 | 412,225 | 0.73 ms | 198,639 | 4.05 ms |
 
 Both HTTP tables show medians across three launches per server.
 Each sample sums the three load generators’ rates and reports the
 highest of their p99 latencies. The generator checks the status of every
 response. The harness also checks response bodies before and after load.
-[Hono samples](../bench/results/a67390f01/ssr.json) are stored alongside their SSR launches.
+The ranges for Offscript and Bun overlap on plaintext, and those for
+Offscript and Deno overlap on JSON.
+[Hono samples](../bench/results/add7e35ac/ssr.json) are stored alongside their SSR launches.
 
 ## Executable size
 
@@ -111,57 +113,58 @@ x86-64, including native code, runtime and symbols. The two servers use
 
 | Program | Executable size |
 | --- | ---: |
-| TypeScript greeting | 6.2 MiB |
-| Plaintext and JSON server | 18.9 MiB |
-| Hono and Preact catalog | 22.5 MiB |
-| CLI with Node.js APIs | 27.6 MiB |
+| TypeScript greeting | 6.1 MiB |
+| Plaintext and JSON server | 24.8 MiB |
+| Hono and Preact catalog | 28.5 MiB |
+| CLI with Node.js APIs | 28.8 MiB |
 
 We ran each executable and checked the scripts’ output and both servers’ responses.
+Both servers include the Web Crypto host, about 5 MiB of their size.
 See [what ships in the executable](standalone-targets.md#what-goes-into-the-executable),
-[exact byte counts](../bench/results/2026-12-22/sizes.json) and
+[exact byte counts](../bench/results/add7e35ac/sizes.json) and
 [reproduction steps](../bench/ssr/README.md#executable-size).
 
 ## JavaScript performance
 
 Each suite uses its own QuickJS-NG reference binary. We report the
 geometric mean of per-workload speed ratios across all shared results.
-Higher is better. The [full tables](../bench/results/a67390f01/) include engine versions,
+Higher is better. The [full tables](../bench/results/add7e35ac/) include engine versions,
 individual timings and exclusions.
 
 | Suite | Offscript | QuickJS-NG | Hermes | V8 jitless | V8 JIT |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Zoo / Octane (17 scores) | 1.68× | 1.00× | 1.93× | 1.96× | — |
-| Fixed work (39 workloads) | 3.27× | 1.00× | 1.54× | 2.90× | 9.77× |
+| Zoo / Octane (17 scores) | 2.14× | 1.00× | 1.93× | 1.98× | — |
+| Fixed work (39 workloads) | 4.06× | 1.00× | 1.54× | 2.90× | 9.83× |
 
-- [JavaScript Zoo / Octane](../bench/results/a67390f01/zoo.json) used the stock harness
+- [JavaScript Zoo / Octane](../bench/results/add7e35ac/zoo.json) used the stock harness
   with three fresh processes per program and engine. Offscript used default
   tiering and an empty script cache. Fifteen programs produced 17 scores,
   including latency for Splay and Mandreel.
-- [Fixed work](../bench/results/a67390f01/fixed.json) measured execution of precompiled
+- [Fixed work](../bench/results/add7e35ac/fixed.json) measured execution of precompiled
   runtime-linked Wasm. Offscript completed all 52 selected workloads.
   All successful output digests agreed. We excluded the empty control
   and 12 workloads that Hermes could not compile.
-- [Cached Octane](../bench/results/a67390f01/cached.json) used a populated script cache,
+- [Cached Octane](../bench/results/add7e35ac/cached.json) used a populated script cache,
   different reference binaries and 13 throughput scores. Offscript scored
-  2.25× QuickJS and Node with `--jitless` scored 1.74×.
-- [CLI startup](../bench/results/a67390f01/startup.json) for a one-line script took
-  36.3 ms with a fresh script cache and
-  9.8 ms cached. Both medians cover 20 fresh processes
+  2.91× QuickJS and Node with `--jitless` scored 1.73×.
+- [CLI startup](../bench/results/add7e35ac/startup.json) for a one-line script took
+  28.9 ms with a fresh script cache and
+  9.5 ms cached. Both medians cover 20 fresh processes
   with the runtime cache primed.
 
 ## JavaScript engines in WebAssembly
 
-We ran Offscript v0.1.0, Javy 9.1.0 and two StarlingMonkey configurations
+We ran Offscript `add7e35ac`, Javy 9.1.0 and two StarlingMonkey configurations
 from ComponentizeJS 0.25.1. Offscript used its bundled Wasmtime fork.
 We precompiled the other engines’ Wasm with Wasmtime 52.0.0.
 
 | Configuration | Throughput relative to Javy | Startup | Peak RSS |
 | --- | ---: | ---: | ---: |
-| Offscript precompiled | 4.48× | 4.84 ms | 47.1 MiB |
-| Offscript default tiering | 3.90× | 7.48 ms | 43.7 MiB |
-| StarlingMonkey with NightMonkey | 1.91× | 5.80 ms | 65.0 MiB |
-| Javy | 1.00× | 4.45 ms | 23.4 MiB |
-| StarlingMonkey default | 0.76× | 5.48 ms | 57.7 MiB |
+| Offscript precompiled | 5.69× | 4.24 ms | 48.8 MiB |
+| Offscript default tiering | 4.90× | 8.87 ms | 53.5 MiB |
+| StarlingMonkey with NightMonkey | 1.89× | 5.89 ms | 60.7 MiB |
+| Javy | 1.00× | 4.21 ms | 23.5 MiB |
+| StarlingMonkey default | 0.76× | 5.51 ms | 55.3 MiB |
 
 NightMonkey and `offscript compile` both compile JavaScript before launch.
 The tiered row uses `offscript run` with a reusable cache. We timed six
@@ -174,11 +177,12 @@ Throughput and peak RSS cover the 13 workloads where all results matched.
 We excluded `app-number` because Javy returned a different BigInt.
 For example, `BigInt.asUintN(64, -1n)` returned `-1n` in Javy 9.1.0.
 Across all 14 workloads shared with NightMonkey, precompiled Offscript
-averaged 2.14× its throughput and default tiering averaged 1.88×.
-NightMonkey led both modes on numeric and typed-array work.
+averaged 2.71× its throughput and default tiering averaged 2.36×.
+NightMonkey led both modes on numeric and typed-array work, and led
+default tiering on the event loop workload.
 
 [Reproduce the comparison](../bench/wasm-engines/) or inspect
-the [samples from both passes](../bench/wasm-engines/v0.1.0.json).
+the [samples from both passes](../bench/results/add7e35ac/wasm-engines.json).
 
 ## Memory for 100 sandboxes
 
@@ -190,20 +194,20 @@ difference between the two RSS medians divided by 99.
 
 | App | Runtime | RSS at 1 | RSS at 100 | Anonymous RSS at 100 | MiB per additional instance |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Event processing | Offscript | 27.3 | 220.3 | 163.8 | 1.95 |
-| Event processing | Node.js 26.13.0 | 57.1 | 848.4 | 610.5 | 7.99 |
-| Event processing | Bun 1.3.13 | 53.3 | 349.4 | 317.0 | 2.99 |
-| Event processing | Deno 2.9.8 | 46.2 | 772.5 | 566.4 | 7.34 |
-| Catalog | Offscript | 34.2 | 312.5 | 251.7 | 2.81 |
-| Catalog | Node.js 26.13.0 | 74.0 | 1,705.4 | 1,456.0 | 16.48 |
-| Catalog | Bun 1.3.13 | 67.6 | 635.7 | 601.5 | 5.74 |
-| Catalog | Deno 2.9.8 | 53.7 | 1,242.1 | 1,008.8 | 12.00 |
+| Event processing | Offscript | 28.7 | 229.9 | 166.5 | 2.03 |
+| Event processing | Node.js 26.13.0 | 55.3 | 842.8 | 610.3 | 7.95 |
+| Event processing | Bun 1.3.13 | 55.7 | 352.1 | 317.1 | 2.99 |
+| Event processing | Deno 2.9.8 | 44.6 | 768.8 | 566.6 | 7.32 |
+| Catalog | Offscript | 35.3 | 325.0 | 258.1 | 2.93 |
+| Catalog | Node.js 26.13.0 | 71.7 | 1,698.1 | 1,454.4 | 16.43 |
+| Catalog | Bun 1.3.13 | 70.6 | 641.6 | 604.9 | 5.77 |
+| Catalog | Deno 2.9.8 | 52.5 | 1,248.1 | 1,016.4 | 12.08 |
 
 In the event processing test, each instance routes 25 JSON events using a table of 64 rules and three regular expressions.
 The catalog runs five page renders and five JSON requests through the
 same Hono, Zod and Preact app as the HTTP tests, bundled for embedding.
 Each instance verifies its responses and retains the handler.
-[Samples](../bench/results/a67390f01/tenants.json) include thread counts
+[Samples](../bench/results/add7e35ac/tenants.json) include thread counts
 and Linux `VmRSS` and `RssAnon` in KiB at both sizes.
 
 Offscript uses one Wasmtime store per sandbox and a 2 MiB GC heap cap

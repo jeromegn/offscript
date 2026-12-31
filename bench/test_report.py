@@ -23,9 +23,8 @@ def summary(path):
 
 class ReportTests(unittest.TestCase):
     def test_type_hints_chart_matches_recorded_samples(self):
-        bench = Path(__file__).resolve().parent
-        recording = json.loads((bench / 'type-hints/v0.1.0.json').read_text())
-        site = (bench.parent / 'site/index.html').read_text()
+        recording = json.loads(report.TYPE_HINTS.read_text())
+        site = (Path(__file__).resolve().parents[1] / 'site/index.html').read_text()
         section = site.split('id="typescript"', 1)[1].split('</section>', 1)[0]
         order = ['typescript', 'typescript_without_hints', 'javascript']
         times = [median(recording['samples_ms'][key]) for key in order]

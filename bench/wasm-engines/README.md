@@ -1,20 +1,22 @@
 # Offscript, Javy and StarlingMonkey
 
-Recompute the [December 22 results](../../docs/benchmarks.md#javascript-engines-in-webassembly)
-from the [recorded samples](v0.1.0.json) with Python alone.
+Recompute the [December 31 results](../../docs/benchmarks.md#javascript-engines-in-webassembly)
+from the [recorded samples](../results/add7e35ac/wasm-engines.json) with Python alone.
+Pass [the v0.1.0 samples](v0.1.0.json) for the December 22 run.
 
 ```sh
-python3 bench/report.py bench/wasm-engines/v0.1.0.json
+python3 bench/report.py bench/results/add7e35ac/wasm-engines.json
 ```
 
 ## Run locally
 
 Use Linux x86-64 with Python 3.11+, Git, a C compiler, Node.js with npm
-and about 4 GiB free under `target/`. Put the release binaries for
-[Offscript 0.1.0](https://github.com/jeromegn/offscript/releases/tag/v0.1.0),
+and about 4 GiB free under `target/`. Put an Offscript CLI on `PATH` with
+its `offscript-runner-*` files beside it. The published samples used a
+[build of `add7e35ac`](../build.md). Also add the release binaries for
 [Javy 9.1.0](https://github.com/bytecodealliance/javy/releases/tag/v9.1.0) and
-[Wasmtime 52.0.0](https://github.com/bytecodealliance/wasmtime/releases/tag/v52.0.0)
-on `PATH`. From the repository root, install the version of
+[Wasmtime 52.0.0](https://github.com/bytecodealliance/wasmtime/releases/tag/v52.0.0).
+From the repository root, install the version of
 [ComponentizeJS](https://github.com/bytecodealliance/ComponentizeJS)
 that supplies both StarlingMonkey builds.
 

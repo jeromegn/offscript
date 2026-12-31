@@ -29,7 +29,10 @@ scripts/agent-cargo.sh fetch --locked
 ```
 
 If `musl-gcc` cannot find `linux/random.h`, expose just the Linux headers
-as in [the release build](../scripts/build-release.sh).
+as in [the release build](../scripts/build-release.sh). On NixOS, use the
+compiler of `nixpkgs#pkgsStatic.stdenv.cc`, which includes them. Set
+`CC_x86_64_unknown_linux_musl` to its `bin/x86_64-unknown-linux-musl-gcc`
+and put `make` and `cmake` on `PATH`.
 
 ```bash
 headers="$PWD/target/bench-kernel-headers"
@@ -40,7 +43,7 @@ export CFLAGS_x86_64_unknown_linux_musl="-isystem$headers"
 
 ## Standalone runtimes
 
-For the [standalone measurements](results/2026-12-22/), build the
+For the [standalone measurements](results/add7e35ac/README.md#standalone-handlers), build the
 compiler-free runtimes separately and place them next to the CLI. Use
 GNU binutils to compress debug data while keeping the symbol tables.
 For revisions before Node.js support in `crates/runner`, omit `node` from
@@ -79,16 +82,19 @@ sha256sum "$CLI"
 
 ## Matching the recorded revision
 
-Keep this checkout for the runners. For the December 20 measurements,
-build the CLI in a separate checkout of [`a67390f01`](https://github.com/jeromegn/offscript/commit/a67390f01).
-Leave `CLI` pointing at its absolute path when returning here. The benchmark
-drivers and memory probe were checked in *after* that revision. To build
-the matching Rust host, run the following in the older checkout, then
-follow the [memory benchmark instructions](tenants/README.md).
+The published samples used [`add7e35ac`](https://github.com/jeromegn/offscript/commit/add7e35ac).
+Build the CLI, runners, load generator and memory host in a checkout of
+that revision, which includes the benchmark drivers. Leave `CLI` pointing
+at its absolute path if you run the drivers from another checkout. Compare
+the [recorded hashes](results/add7e35ac/README.md).
+
+For the [December 20 samples](results/a67390f01/), build [`a67390f01`](https://github.com/jeromegn/offscript/commit/a67390f01)
+instead. Its drivers and memory probe were checked in *after* that
+revision. To build the matching Rust host, run the following in the older
+checkout, then follow the [memory benchmark instructions](tenants/README.md).
 
 ```sh
 git show v0.1.1:examples/tenant_memory.rs > examples/tenant_memory.rs
 ```
 
-Compare [recorded hashes](results/a67390f01/README.md) when available.
 Compiler, linker and system-library differences can change binary hashes.

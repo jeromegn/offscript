@@ -50,7 +50,7 @@ The report takes the median of three first responses and six steady
 throughput samples. Default tiering also restarts using the same cache
 each round. Compare the first 250 ms of traffic for empty and populated
 caches separately. Restarts are excluded from steady rates.
-[Recorded launches](../results/a67390f01/ssr.json)
+[Recorded launches](../results/add7e35ac/ssr.json)
 
 ## Standalone HTTP
 
@@ -71,7 +71,7 @@ This run needs no npm packages.
 a count. Each route gets a fresh server, two seconds of warmup and five
 seconds of measurement. Report the median of three launches for each
 metric. Peak RSS sums Linux `VmHWM` across the server and its live children.
-[Recorded samples](../results/2026-12-22/standalone.json)
+[Recorded samples](../results/add7e35ac/standalone.json)
 
 ## Executable size
 
@@ -93,7 +93,7 @@ and prints its filename with `node:path`. It runs `offscript compile`
 with `--runtime http` for the servers and `--node` for the tool. It checks
 the ELF symbol table, both scripts’ output and both servers’ HTTP responses.
 
-The [recording](../results/2026-12-22/sizes.json) stores the length of each
+The [recording](../results/add7e35ac/sizes.json) stores the length of each
 executable in bytes, including the runtime and the application. Divide by
 1,048,576 for MiB.
 
@@ -108,4 +108,4 @@ After SSR, the default tiered server and each peer handle `GET /fixed` and
 request with Zod, prices six items and returns 88 bytes. Route order
 alternates between rounds. Each route warms up for three seconds and runs
 for four. The report takes the median rate and p99 across three launches.
-[Recorded samples](../results/a67390f01/ssr.json)
+[Recorded samples](../results/add7e35ac/ssr.json)

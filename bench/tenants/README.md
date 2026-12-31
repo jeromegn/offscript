@@ -28,9 +28,9 @@ runner waits 200 ms and reads `VmRSS`, `RssAnon` and thread count from
 `/proc/PID/status`. The 24 records include the bundled script hashes.
 
 Bun includes dependency paths in comments. With `npm ci` above, the catalog
-hash starts with `7d2f30225ce3`. The recorded run linked `bench/ssr/node_modules`
-to `../workload/node_modules` relative to the repository root. That layout
-produces `b9ca766d05ba`. Only the path comments differ.
+hash starts with `7d2f30225ce3`, as in the recording. The December 20
+run linked `bench/ssr/node_modules` to another directory, which gave
+`b9ca766d05ba`. Only the path comments differ.
 
 Offscript shares one engine and compiled code across Wasmtime stores
 with a 2 MiB GC heap cap per store. A separate process primes the code
@@ -40,4 +40,4 @@ Web Worker per instance, including the cost of thread stacks.
 The chart shows idle resident memory after warmup. Take the median RSS
 at each size, divide KiB by 1,024 and calculate the average additional
 cost as `(RSS at 100 − RSS at 1) / 99` before rounding.
-[Recorded samples](../results/a67390f01/tenants.json) · [Results](../../docs/benchmarks.md#memory-for-100-sandboxes)
+[Recorded samples](../results/add7e35ac/tenants.json) · [Results](../../docs/benchmarks.md#memory-for-100-sandboxes)

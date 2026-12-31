@@ -1,0 +1,1205 @@
+{
+ "versions": {
+  "host": {
+   "cpu": "AMD Ryzen 9 7950X 16-Core Processor",
+   "kernel": "7.3.8",
+   "loadavg_start": [
+    2.44287109375,
+    4.63134765625,
+    5.13720703125
+   ],
+   "pinned_cpu": "0",
+   "date": "2026-12-31 15:29:18 EST"
+  },
+  "offscript": {
+   "sha256": "b9eddb3be4482bf5693b20e82994b29b7bc7cf901b1cc41f46c293a84c088a18",
+   "commit": "add7e35ac52dacc8941c2411044f0d03d75fb239"
+  },
+  "qjs": "QuickJS version 2026-06-04",
+  "node": "v26.13.0 V8 14.6.202.34-node.40",
+  "hermes": "Hermes release version: 0.12.0"
+ },
+ "hermesc": {
+  "cpu_s": 0.001873,
+  "rss_mib": 3.5,
+  "hbc_bytes": 482
+ },
+ "engines": {
+  "offscript-cold": {
+   "runs": [
+    {
+     "ok": true,
+     "wall_s": 0.027215662063099444,
+     "cpu_s": 0.014234,
+     "rss_mib": 40.55859375,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.02950834797229618,
+     "cpu_s": 0.013504,
+     "rss_mib": 40.55078125,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.03235312504693866,
+     "cpu_s": 0.013956,
+     "rss_mib": 40.55859375,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.029364399961195886,
+     "cpu_s": 0.013668,
+     "rss_mib": 40.55078125,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.029515400994569063,
+     "cpu_s": 0.0139,
+     "rss_mib": 40.55859375,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.029885901953093708,
+     "cpu_s": 0.013819999999999999,
+     "rss_mib": 40.55859375,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.026311474037356675,
+     "cpu_s": 0.013676,
+     "rss_mib": 40.55078125,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.028746976982802153,
+     "cpu_s": 0.013984,
+     "rss_mib": 40.55078125,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.027844805037602782,
+     "cpu_s": 0.014018,
+     "rss_mib": 40.55078125,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.029052558005787432,
+     "cpu_s": 0.013972,
+     "rss_mib": 40.55078125,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.028485269052907825,
+     "cpu_s": 0.013803,
+     "rss_mib": 40.55078125,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.028772515011951327,
+     "cpu_s": 0.014155,
+     "rss_mib": 40.55078125,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.028549458947964013,
+     "cpu_s": 0.013906,
+     "rss_mib": 40.55078125,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.02892864600289613,
+     "cpu_s": 0.013718999999999999,
+     "rss_mib": 40.55078125,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.027304016053676605,
+     "cpu_s": 0.013502,
+     "rss_mib": 40.55078125,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.0315950809745118,
+     "cpu_s": 0.013769,
+     "rss_mib": 40.55859375,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.029220181051641703,
+     "cpu_s": 0.013582,
+     "rss_mib": 40.55078125,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.02861261705402285,
+     "cpu_s": 0.013661000000000001,
+     "rss_mib": 40.55078125,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.029082242981530726,
+     "cpu_s": 0.013707,
+     "rss_mib": 40.55078125,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.027728338027372956,
+     "cpu_s": 0.013798000000000001,
+     "rss_mib": 40.55078125,
+     "instructions": null,
+     "cycles": null
+    }
+   ],
+   "counted": [
+    {
+     "ok": true,
+     "wall_s": 0.05096640798728913,
+     "cpu_s": 0.014008,
+     "rss_mib": 40.55078125,
+     "instructions": 48003447,
+     "cycles": 24387944
+    },
+    {
+     "ok": true,
+     "wall_s": 0.04595613107085228,
+     "cpu_s": 0.01439,
+     "rss_mib": 40.55078125,
+     "instructions": 48021029,
+     "cycles": 25562407
+    },
+    {
+     "ok": true,
+     "wall_s": 0.05112679803278297,
+     "cpu_s": 0.016575,
+     "rss_mib": 40.55078125,
+     "instructions": 48014492,
+     "cycles": 28895013
+    }
+   ],
+   "wall_s": 0.02885058050742373,
+   "cpu_s": 0.0138005,
+   "rss_mib": 40.55078125,
+   "instructions": 48014492,
+   "cycles": 25562407,
+   "wall_min_s": 0.026311474037356675
+  },
+  "offscript": {
+   "runs": [
+    {
+     "ok": true,
+     "wall_s": 0.009468223084695637,
+     "cpu_s": 0.007876000000000001,
+     "rss_mib": 33.37890625,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.010940129053778946,
+     "cpu_s": 0.008421999999999999,
+     "rss_mib": 33.37890625,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.009505983907729387,
+     "cpu_s": 0.007859999999999999,
+     "rss_mib": 33.37890625,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.009340854943729937,
+     "cpu_s": 0.007705999999999999,
+     "rss_mib": 33.37890625,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.009209380950778723,
+     "cpu_s": 0.007618,
+     "rss_mib": 33.37890625,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.009368126979097724,
+     "cpu_s": 0.00772,
+     "rss_mib": 33.37890625,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.0093591189943254,
+     "cpu_s": 0.007729999999999999,
+     "rss_mib": 33.37890625,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.009545036009512842,
+     "cpu_s": 0.008174,
+     "rss_mib": 33.37890625,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.009663667995482683,
+     "cpu_s": 0.008028,
+     "rss_mib": 33.37890625,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.009473012061789632,
+     "cpu_s": 0.007842,
+     "rss_mib": 33.37890625,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.00953446701169014,
+     "cpu_s": 0.007913,
+     "rss_mib": 33.37890625,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.009526020963676274,
+     "cpu_s": 0.007944,
+     "rss_mib": 33.37890625,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.009545366978272796,
+     "cpu_s": 0.008052,
+     "rss_mib": 33.37890625,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.011605310020968318,
+     "cpu_s": 0.008268,
+     "rss_mib": 33.37890625,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.009518756996840239,
+     "cpu_s": 0.007872,
+     "rss_mib": 33.37890625,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.009633591980673373,
+     "cpu_s": 0.007936,
+     "rss_mib": 33.37890625,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.009630354936234653,
+     "cpu_s": 0.007836,
+     "rss_mib": 33.37890625,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.009545867098495364,
+     "cpu_s": 0.007868,
+     "rss_mib": 33.37890625,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.009561746963299811,
+     "cpu_s": 0.007932,
+     "rss_mib": 33.37890625,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.009975939989089966,
+     "cpu_s": 0.008265999999999999,
+     "rss_mib": 33.37890625,
+     "instructions": null,
+     "cycles": null
+    }
+   ],
+   "counted": [
+    {
+     "ok": true,
+     "wall_s": 0.02069866401143372,
+     "cpu_s": 0.008383999999999999,
+     "rss_mib": 33.37890625,
+     "instructions": 29962585,
+     "cycles": 17027350
+    },
+    {
+     "ok": true,
+     "wall_s": 0.02565870701801032,
+     "cpu_s": 0.008537,
+     "rss_mib": 33.37890625,
+     "instructions": 29969022,
+     "cycles": 16963721
+    },
+    {
+     "ok": true,
+     "wall_s": 0.025711524998769164,
+     "cpu_s": 0.00837,
+     "rss_mib": 33.37890625,
+     "instructions": 29973596,
+     "cycles": 16824226
+    }
+   ],
+   "wall_s": 0.00953975151060149,
+   "cpu_s": 0.0078945,
+   "rss_mib": 33.37890625,
+   "instructions": 29969022,
+   "cycles": 16963721,
+   "wall_min_s": 0.009209380950778723
+  },
+  "qjs": {
+   "runs": [
+    {
+     "ok": true,
+     "wall_s": 0.004060875973664224,
+     "cpu_s": 0.001063,
+     "rss_mib": 3.1875,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.0022649650927633047,
+     "cpu_s": 0.000849,
+     "rss_mib": 3.25,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.0023561660200357437,
+     "cpu_s": 0.000874,
+     "rss_mib": 2.96484375,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.002100168028846383,
+     "cpu_s": 0.000826,
+     "rss_mib": 3.234375,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.002121618017554283,
+     "cpu_s": 0.00082,
+     "rss_mib": 3.015625,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.002250980003736913,
+     "cpu_s": 0.00084,
+     "rss_mib": 2.953125,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.0022043019998818636,
+     "cpu_s": 0.000826,
+     "rss_mib": 3.12109375,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.002247462049126625,
+     "cpu_s": 0.000817,
+     "rss_mib": 2.97265625,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.0023482810938730836,
+     "cpu_s": 0.000823,
+     "rss_mib": 2.984375,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.0021474160021170974,
+     "cpu_s": 0.000857,
+     "rss_mib": 3.26171875,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.0021130420500412583,
+     "cpu_s": 0.000819,
+     "rss_mib": 3.01953125,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.0021268579876050353,
+     "cpu_s": 0.000829,
+     "rss_mib": 2.91796875,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.002149710082449019,
+     "cpu_s": 0.00083,
+     "rss_mib": 3.24609375,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.0022276859963312745,
+     "cpu_s": 0.000853,
+     "rss_mib": 3.0546875,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.0025849529774859548,
+     "cpu_s": 0.000894,
+     "rss_mib": 3.03125,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.0023107309825718403,
+     "cpu_s": 0.000846,
+     "rss_mib": 3.21484375,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.0021079130237922072,
+     "cpu_s": 0.000819,
+     "rss_mib": 3.109375,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.0021695669274777174,
+     "cpu_s": 0.000827,
+     "rss_mib": 3.05859375,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.002203300013206899,
+     "cpu_s": 0.000832,
+     "rss_mib": 3.06640625,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.0020874340552836657,
+     "cpu_s": 0.000825,
+     "rss_mib": 3.2265625,
+     "instructions": null,
+     "cycles": null
+    }
+   ],
+   "counted": [
+    {
+     "ok": true,
+     "wall_s": 0.01555735303554684,
+     "cpu_s": 0.000847,
+     "rss_mib": 3.21484375,
+     "instructions": 1642418,
+     "cycles": 1707952
+    },
+    {
+     "ok": true,
+     "wall_s": 0.015653070993721485,
+     "cpu_s": 0.000833,
+     "rss_mib": 2.921875,
+     "instructions": 1642138,
+     "cycles": 1721304
+    },
+    {
+     "ok": true,
+     "wall_s": 0.015559747000224888,
+     "cpu_s": 0.000889,
+     "rss_mib": 3.1875,
+     "instructions": 1642523,
+     "cycles": 1782485
+    }
+   ],
+   "wall_s": 0.0022038010065443814,
+   "cpu_s": 0.0008294999999999999,
+   "rss_mib": 3.0625,
+   "instructions": 1642418,
+   "cycles": 1721304,
+   "wall_min_s": 0.0020874340552836657
+  },
+  "hermes": {
+   "runs": [
+    {
+     "ok": true,
+     "wall_s": 0.007418639957904816,
+     "cpu_s": 0.001932,
+     "rss_mib": 3.80859375,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.0026361370692029595,
+     "cpu_s": 0.001254,
+     "rss_mib": 3.8828125,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.0026062920223921537,
+     "cpu_s": 0.001328,
+     "rss_mib": 3.8828125,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.0026826249668374658,
+     "cpu_s": 0.001301,
+     "rss_mib": 3.8828125,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.0026684070471674204,
+     "cpu_s": 0.001291,
+     "rss_mib": 3.8828125,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.0027538080466911197,
+     "cpu_s": 0.001218,
+     "rss_mib": 3.8828125,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.00285340310074389,
+     "cpu_s": 0.001278,
+     "rss_mib": 3.8828125,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.0025610370794311166,
+     "cpu_s": 0.001208,
+     "rss_mib": 3.8828125,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.0027079719584435225,
+     "cpu_s": 0.001361,
+     "rss_mib": 3.8828125,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.00255328300409019,
+     "cpu_s": 0.001295,
+     "rss_mib": 3.8828125,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.0026934840716421604,
+     "cpu_s": 0.001265,
+     "rss_mib": 3.8828125,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.0025714170187711716,
+     "cpu_s": 0.001226,
+     "rss_mib": 3.8828125,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.0024733039317652583,
+     "cpu_s": 0.001243,
+     "rss_mib": 3.8828125,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.0025491859996691346,
+     "cpu_s": 0.001306,
+     "rss_mib": 3.8828125,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.0026028549764305353,
+     "cpu_s": 0.001295,
+     "rss_mib": 3.8828125,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.00267698394600302,
+     "cpu_s": 0.001321,
+     "rss_mib": 3.8828125,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.0025713270297273993,
+     "cpu_s": 0.001293,
+     "rss_mib": 3.8828125,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.0026601430727168918,
+     "cpu_s": 0.001313,
+     "rss_mib": 3.8828125,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.002545056981034577,
+     "cpu_s": 0.001309,
+     "rss_mib": 3.8828125,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.0024427169701084495,
+     "cpu_s": 0.001207,
+     "rss_mib": 3.8828125,
+     "instructions": null,
+     "cycles": null
+    }
+   ],
+   "counted": [
+    {
+     "ok": true,
+     "wall_s": 0.015601665014401078,
+     "cpu_s": 0.001355,
+     "rss_mib": 3.8828125,
+     "instructions": 2765015,
+     "cycles": 2872765
+    },
+    {
+     "ok": true,
+     "wall_s": 0.015537734958343208,
+     "cpu_s": 0.0013410000000000002,
+     "rss_mib": 3.8828125,
+     "instructions": 2765399,
+     "cycles": 2538270
+    },
+    {
+     "ok": true,
+     "wall_s": 0.015626510954461992,
+     "cpu_s": 0.001416,
+     "rss_mib": 3.8828125,
+     "instructions": 2765388,
+     "cycles": 2882369
+    }
+   ],
+   "wall_s": 0.0026212145457975566,
+   "cpu_s": 0.001294,
+   "rss_mib": 3.8828125,
+   "instructions": 2765388,
+   "cycles": 2872765,
+   "wall_min_s": 0.0024427169701084495
+  },
+  "node-jitless": {
+   "runs": [
+    {
+     "ok": true,
+     "wall_s": 0.022530731977894902,
+     "cpu_s": 0.020826,
+     "rss_mib": 42.5546875,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.022055904963053763,
+     "cpu_s": 0.019152,
+     "rss_mib": 42.5234375,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.024106301018036902,
+     "cpu_s": 0.022194,
+     "rss_mib": 42.55078125,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.021333137061446905,
+     "cpu_s": 0.019735,
+     "rss_mib": 42.51953125,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.021731129963882267,
+     "cpu_s": 0.020189,
+     "rss_mib": 42.5546875,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.021682408987544477,
+     "cpu_s": 0.019967,
+     "rss_mib": 42.5546875,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.023113849107176065,
+     "cpu_s": 0.021228,
+     "rss_mib": 42.53125,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.02348641399294138,
+     "cpu_s": 0.02004,
+     "rss_mib": 42.546875,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.021652613067999482,
+     "cpu_s": 0.019947,
+     "rss_mib": 42.48046875,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.02222441998310387,
+     "cpu_s": 0.020534,
+     "rss_mib": 42.55859375,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.022388446028344333,
+     "cpu_s": 0.020554000000000003,
+     "rss_mib": 42.57421875,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.022134531987830997,
+     "cpu_s": 0.020328,
+     "rss_mib": 42.53515625,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.021676969015970826,
+     "cpu_s": 0.019939,
+     "rss_mib": 42.55078125,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.02171211503446102,
+     "cpu_s": 0.019939000000000002,
+     "rss_mib": 42.51171875,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.022922512027435005,
+     "cpu_s": 0.020988,
+     "rss_mib": 42.5546875,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.022701509995386004,
+     "cpu_s": 0.020818,
+     "rss_mib": 42.57421875,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.02253217506222427,
+     "cpu_s": 0.020822,
+     "rss_mib": 42.5390625,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.021572683937847614,
+     "cpu_s": 0.019711,
+     "rss_mib": 42.55078125,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.02168968308251351,
+     "cpu_s": 0.020018,
+     "rss_mib": 42.52734375,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.023044580011628568,
+     "cpu_s": 0.019577999999999998,
+     "rss_mib": 42.53125,
+     "instructions": null,
+     "cycles": null
+    }
+   ],
+   "counted": [
+    {
+     "ok": true,
+     "wall_s": 0.030841615051031113,
+     "cpu_s": 0.018019,
+     "rss_mib": 41.484375,
+     "instructions": 117314084,
+     "cycles": 62637210
+    },
+    {
+     "ok": true,
+     "wall_s": 0.03578316397033632,
+     "cpu_s": 0.018827,
+     "rss_mib": 41.45703125,
+     "instructions": 124550644,
+     "cycles": 67008911
+    },
+    {
+     "ok": true,
+     "wall_s": 0.03595665702596307,
+     "cpu_s": 0.018495,
+     "rss_mib": 41.49609375,
+     "instructions": 113573671,
+     "cycles": 64451230
+    }
+   ],
+   "wall_s": 0.022179475985467434,
+   "cpu_s": 0.0201145,
+   "rss_mib": 42.548828125,
+   "instructions": 117314084,
+   "cycles": 64451230,
+   "wall_min_s": 0.021333137061446905
+  },
+  "node": {
+   "runs": [
+    {
+     "ok": true,
+     "wall_s": 0.018880201037973166,
+     "cpu_s": 0.017291,
+     "rss_mib": 45.28125,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.01947621302679181,
+     "cpu_s": 0.017906,
+     "rss_mib": 45.30078125,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.01975514297373593,
+     "cpu_s": 0.017828,
+     "rss_mib": 45.26171875,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.021141509991139174,
+     "cpu_s": 0.018074,
+     "rss_mib": 45.27734375,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.017931881942786276,
+     "cpu_s": 0.0162,
+     "rss_mib": 45.28125,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.019109439104795456,
+     "cpu_s": 0.017304,
+     "rss_mib": 45.265625,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.021895756013691425,
+     "cpu_s": 0.016546,
+     "rss_mib": 45.3046875,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.018846007995307446,
+     "cpu_s": 0.015891,
+     "rss_mib": 45.3046875,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.020930557046085596,
+     "cpu_s": 0.017953,
+     "rss_mib": 45.29296875,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.019373401068150997,
+     "cpu_s": 0.016315,
+     "rss_mib": 45.265625,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.019918277976103127,
+     "cpu_s": 0.016787,
+     "rss_mib": 45.32421875,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.019408477004617453,
+     "cpu_s": 0.017632000000000002,
+     "rss_mib": 45.29296875,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.02079027402214706,
+     "cpu_s": 0.017856,
+     "rss_mib": 45.23046875,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.02001629106234759,
+     "cpu_s": 0.017189000000000003,
+     "rss_mib": 45.26953125,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.02100687799975276,
+     "cpu_s": 0.018092999999999998,
+     "rss_mib": 45.28125,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.0207800850039348,
+     "cpu_s": 0.017735,
+     "rss_mib": 45.26953125,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.01901906100101769,
+     "cpu_s": 0.016293000000000002,
+     "rss_mib": 45.28125,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.018482979969121516,
+     "cpu_s": 0.016832,
+     "rss_mib": 45.234375,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.02016203198581934,
+     "cpu_s": 0.017264,
+     "rss_mib": 45.0390625,
+     "instructions": null,
+     "cycles": null
+    },
+    {
+     "ok": true,
+     "wall_s": 0.017612306051887572,
+     "cpu_s": 0.015941999999999998,
+     "rss_mib": 45.2890625,
+     "instructions": null,
+     "cycles": null
+    }
+   ],
+   "counted": [
+    {
+     "ok": true,
+     "wall_s": 0.03577035991474986,
+     "cpu_s": 0.017579,
+     "rss_mib": 44.45703125,
+     "instructions": 109381227,
+     "cycles": 60952097
+    },
+    {
+     "ok": true,
+     "wall_s": 0.030808874987997115,
+     "cpu_s": 0.015994,
+     "rss_mib": 44.42578125,
+     "instructions": 93601541,
+     "cycles": 51355239
+    },
+    {
+     "ok": true,
+     "wall_s": 0.035888100042939186,
+     "cpu_s": 0.017239,
+     "rss_mib": 44.453125,
+     "instructions": 98304488,
+     "cycles": 56989795
+    }
+   ],
+   "wall_s": 0.01961567800026387,
+   "cpu_s": 0.0172775,
+   "rss_mib": 45.28125,
+   "instructions": 98304488,
+   "cycles": 56989795,
+   "wall_min_s": 0.017612306051887572
+  }
+ }
+}

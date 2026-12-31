@@ -109,7 +109,7 @@ console.log(subtotal(12, 3));</code></pre>
 <pre data-label="Shell"><code>offscript run --no-type-hints total.ts</code></pre>
 
 <h2 id="compare-the-same-loop">Compare the same loop<a class="hash" href="#compare-the-same-loop" aria-label="Link to Compare the same loop">#</a></h2>
-<p>With Offscript v0.1.0 on Linux x86-64 (Ryzen 9 7950X), a weighted sum over a <code>Float64Array</code> took a median of 327 ms with type hints, 403 ms with hints disabled and 419 ms in JavaScript. Each version ran nine times on one pinned CPU in rotating order. The timer excludes type checking, compilation and 500 warmup calls. Other workloads can give different results.</p>
+<p>With the development build <code>add7e35ac</code>, newer than v0.1.1, on Linux x86-64 (Ryzen 9 7950X), a weighted sum over a <code>Float64Array</code> took a median of 243 ms with type hints, 292 ms with hints disabled and 293 ms in JavaScript. Each version ran nine times on one pinned CPU in rotating order. The timer excludes type checking, compilation and 500 warmup calls. Other workloads can give different results.</p>
 <p>Run the <a href="https://github.com/jeromegn/offscript/tree/main/bench/type-hints">numeric loop benchmark</a> from the repository root with an installed CLI. It compares TypeScript with and without type hints, then checks the same loop in JavaScript. All three versions must return <code>4992240000</code>. The browser playground only interprets code, so it cannot measure this optimization.</p>
 <pre data-label="Shell"><code>python3 bench/type-hints/run.py</code></pre>
 

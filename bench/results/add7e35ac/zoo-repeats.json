@@ -1,0 +1,290 @@
+[
+ {
+  "benchmark": "zlib",
+  "engine": "offscript-default-cold",
+  "repetition": 0,
+  "scores": {
+   "zlib": 4616.0
+  },
+  "exit_code": 0,
+  "timeout": false,
+  "errors": [],
+  "wall_seconds": 33.16320094594266
+ },
+ {
+  "benchmark": "zlib",
+  "engine": "quickjs-ng",
+  "repetition": 0,
+  "scores": {
+   "zlib": 2401.0
+  },
+  "exit_code": 0,
+  "timeout": false,
+  "errors": [],
+  "wall_seconds": 63.70328186394181
+ },
+ {
+  "benchmark": "zlib",
+  "engine": "hermes-v1",
+  "repetition": 0,
+  "scores": {
+   "zlib": 2631.0
+  },
+  "exit_code": 0,
+  "timeout": false,
+  "errors": [],
+  "wall_seconds": 58.10412993398495
+ },
+ {
+  "benchmark": "zlib",
+  "engine": "v8-jitless",
+  "repetition": 0,
+  "scores": {
+   "zlib": 3304.0
+  },
+  "exit_code": 0,
+  "timeout": false,
+  "errors": [],
+  "wall_seconds": 46.28672947594896
+ },
+ {
+  "benchmark": "zlib",
+  "engine": "quickjs-ng",
+  "repetition": 1,
+  "scores": {
+   "zlib": 2481.0
+  },
+  "exit_code": 0,
+  "timeout": false,
+  "errors": [],
+  "wall_seconds": 61.60929603292607
+ },
+ {
+  "benchmark": "zlib",
+  "engine": "hermes-v1",
+  "repetition": 1,
+  "scores": {
+   "zlib": 2618.0
+  },
+  "exit_code": 0,
+  "timeout": false,
+  "errors": [],
+  "wall_seconds": 58.40617284097243
+ },
+ {
+  "benchmark": "zlib",
+  "engine": "v8-jitless",
+  "repetition": 1,
+  "scores": {
+   "zlib": 3206.0
+  },
+  "exit_code": 0,
+  "timeout": false,
+  "errors": [],
+  "wall_seconds": 47.68943820998538
+ },
+ {
+  "benchmark": "zlib",
+  "engine": "offscript-default-cold",
+  "repetition": 1,
+  "scores": {
+   "zlib": 4703.0
+  },
+  "exit_code": 0,
+  "timeout": false,
+  "errors": [],
+  "wall_seconds": 32.562414402957074
+ },
+ {
+  "benchmark": "zlib",
+  "engine": "hermes-v1",
+  "repetition": 2,
+  "scores": {
+   "zlib": 2552.0
+  },
+  "exit_code": 0,
+  "timeout": false,
+  "errors": [],
+  "wall_seconds": 59.897523642051965
+ },
+ {
+  "benchmark": "zlib",
+  "engine": "v8-jitless",
+  "repetition": 2,
+  "scores": {
+   "zlib": 3283.0
+  },
+  "exit_code": 0,
+  "timeout": false,
+  "errors": [],
+  "wall_seconds": 46.57912530610338
+ },
+ {
+  "benchmark": "zlib",
+  "engine": "offscript-default-cold",
+  "repetition": 2,
+  "scores": {
+   "zlib": 4682.0
+  },
+  "exit_code": 0,
+  "timeout": false,
+  "errors": [],
+  "wall_seconds": 32.66314146097284
+ },
+ {
+  "benchmark": "zlib",
+  "engine": "quickjs-ng",
+  "repetition": 2,
+  "scores": {
+   "zlib": 2326.0
+  },
+  "exit_code": 0,
+  "timeout": false,
+  "errors": [],
+  "wall_seconds": 65.7647381630959
+ },
+ {
+  "benchmark": "gbemu",
+  "engine": "offscript-default-cold",
+  "repetition": 0,
+  "scores": {
+   "Gameboy": 7189.0
+  },
+  "exit_code": 0,
+  "timeout": false,
+  "errors": [],
+  "wall_seconds": 2.267126956023276
+ },
+ {
+  "benchmark": "gbemu",
+  "engine": "quickjs-ng",
+  "repetition": 0,
+  "scores": {
+   "Gameboy": 8577.0
+  },
+  "exit_code": 0,
+  "timeout": false,
+  "errors": [],
+  "wall_seconds": 1.2653572040144354
+ },
+ {
+  "benchmark": "gbemu",
+  "engine": "hermes-v1",
+  "repetition": 0,
+  "scores": {
+   "Gameboy": 15679.0
+  },
+  "exit_code": 0,
+  "timeout": false,
+  "errors": [],
+  "wall_seconds": 1.1153206870658323
+ },
+ {
+  "benchmark": "gbemu",
+  "engine": "v8-jitless",
+  "repetition": 0,
+  "scores": {
+   "Gameboy": 13470.0
+  },
+  "exit_code": 0,
+  "timeout": false,
+  "errors": [],
+  "wall_seconds": 1.2152705850312486
+ },
+ {
+  "benchmark": "gbemu",
+  "engine": "quickjs-ng",
+  "repetition": 1,
+  "scores": {
+   "Gameboy": 8633.0
+  },
+  "exit_code": 0,
+  "timeout": false,
+  "errors": [],
+  "wall_seconds": 1.2654525840189308
+ },
+ {
+  "benchmark": "gbemu",
+  "engine": "hermes-v1",
+  "repetition": 1,
+  "scores": {
+   "Gameboy": 15773.0
+  },
+  "exit_code": 0,
+  "timeout": false,
+  "errors": [],
+  "wall_seconds": 1.115411329898052
+ },
+ {
+  "benchmark": "gbemu",
+  "engine": "v8-jitless",
+  "repetition": 1,
+  "scores": {
+   "Gameboy": 12700.0
+  },
+  "exit_code": 0,
+  "timeout": false,
+  "errors": [],
+  "wall_seconds": 1.1155480419984087
+ },
+ {
+  "benchmark": "gbemu",
+  "engine": "offscript-default-cold",
+  "repetition": 1,
+  "scores": {
+   "Gameboy": 7302.0
+  },
+  "exit_code": 0,
+  "timeout": false,
+  "errors": [],
+  "wall_seconds": 2.2180503220297396
+ },
+ {
+  "benchmark": "gbemu",
+  "engine": "hermes-v1",
+  "repetition": 2,
+  "scores": {
+   "Gameboy": 15742.0
+  },
+  "exit_code": 0,
+  "timeout": false,
+  "errors": [],
+  "wall_seconds": 1.116294650011696
+ },
+ {
+  "benchmark": "gbemu",
+  "engine": "v8-jitless",
+  "repetition": 2,
+  "scores": {
+   "Gameboy": 12675.0
+  },
+  "exit_code": 0,
+  "timeout": false,
+  "errors": [],
+  "wall_seconds": 1.1156276020919904
+ },
+ {
+  "benchmark": "gbemu",
+  "engine": "offscript-default-cold",
+  "repetition": 2,
+  "scores": {
+   "Gameboy": 7272.0
+  },
+  "exit_code": 0,
+  "timeout": false,
+  "errors": [],
+  "wall_seconds": 2.217010381980799
+ },
+ {
+  "benchmark": "gbemu",
+  "engine": "quickjs-ng",
+  "repetition": 2,
+  "scores": {
+   "Gameboy": 8748.0
+  },
+  "exit_code": 0,
+  "timeout": false,
+  "errors": [],
+  "wall_seconds": 1.2653819300467148
+ }
+]

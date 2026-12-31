@@ -6,11 +6,13 @@ from collections import defaultdict
 from pathlib import Path
 from statistics import geometric_mean, mean, median
 
-RECORDED = Path(__file__).resolve().parent / 'results' / 'a67390f01'
-STANDALONE = RECORDED.parent / '2026-12-22'
-WASM_ENGINES = Path(__file__).resolve().parent / 'wasm-engines' / 'v0.1.0.json'
-SUITES = {name: RECORDED / f'{name}.json' for name in ('ssr', 'zoo', 'fixed', 'tenants', 'cached', 'startup')}
-SUITES.update(standalone=STANDALONE / 'standalone.json', sizes=STANDALONE / 'sizes.json', wasm=WASM_ENGINES)
+# One revision measured every suite on the site. Pass older recordings by path.
+RECORDED = Path(__file__).resolve().parent / 'results' / 'add7e35ac'
+WASM_ENGINES = RECORDED / 'wasm-engines.json'
+TYPE_HINTS = RECORDED / 'type-hints.json'
+SUITES = {name: RECORDED / f'{name}.json' for name in (
+    'ssr', 'zoo', 'fixed', 'tenants', 'cached', 'startup', 'standalone', 'sizes')}
+SUITES.update(wasm=WASM_ENGINES)
 
 
 def launches(rows, *fields):
