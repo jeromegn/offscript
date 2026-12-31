@@ -92,6 +92,9 @@ fn engine(http: bool, heap: u64) -> Result<Engine> {
         .max_wasm_stack(2 << 20)
         .shared_memory(true)
         .offscript_host_entries_for_exports_only(true)
+        .offscript_light_entries(true)
+        .offscript_gc_heap_segment(true)
+        .offscript_reserved_type_ids(256)
         .compiler_inlining(Inlining::Yes)
         .epoch_interruption(http)
         .gc_heap_initial_size(heap);
