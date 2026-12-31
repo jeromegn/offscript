@@ -3,6 +3,32 @@ use tarnik_ast::{Global, WasmType as T, WatInstruction as W, WatModule};
 
 mod deopt;
 
+/// The interpreter's state that few instructions write but that an exception
+/// or a later instruction may read. A value that changes in a loop is copied
+/// at its head, each time round, whatever the instruction did. So these are
+/// constant in the loop over instructions: one that writes any of them
+/// continues at the loop around it (`$activation`).
+const ACTIVATION: [&str; 16] = [
+    "$scope", "$function_scope", "$this", "$cell", "$initialized", "$handler", "$handler_slot",
+    "$crecord", "$csize", "$cbase", "$cscope", "$saved_home", "$saved_strict", "$saved_budget",
+    "$in_call", "$hot",
+];
+
+fn writes_activation(handler: &str) -> bool {
+    let mut tokens = handler.split_whitespace();
+    while let Some(token) = tokens.next() {
+        if matches!(token, "local.set" | "local.tee") && tokens.next().is_some_and(|name| ACTIVATION.contains(&name)) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The handler with its early exits at the loop that its writes need.
+fn resume_dispatch(handler: &str) -> String {
+    if writes_activation(handler) { handler.replace("$dispatch", "$activation") } else { handler.to_owned() }
+}
+
 pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: bool) -> Result<()> {
     // Projected returns count as entries and must poll a host-owned promotion
     // queue at the same interval as calls that initialize a frame.
@@ -2689,6 +2715,9 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     let dispatch = if tarnik_ast::keep_body("fs_tier0_loop") {
         use super::Op;
         assert_eq!(handlers.len(), Op::ALL.len());
+        for handler in &mut handlers {
+            *handler = resume_dispatch(handler);
+        }
         let labels: Vec<_> = (0..handlers.len()).map(|i| format!("$op{i}")).collect();
         let mut primary = ["$bad"; 256];
         let mut secondary = Vec::new();
@@ -2775,6 +2804,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
                         Op::Equal | Op::NotEqual | Op::LooseEqual | Op::LooseNotEqual |
                         Op::Less | Op::LessEqual | Op::Greater | Op::GreaterEqual |
                         Op::Not | Op::TypeofLiteral | Op::TestNamedFunction => "$after_predicate",
+                        _ if writes_activation(&handlers[i]) => "$activation",
                         _ => "$dispatch",
                     };
                     write!(dispatch, " local.get $pc i32.const {} i32.add local.set $pc br {next}", lengths[i]).unwrap();
@@ -2876,7 +2906,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
              local.get $handler_slot i32.const 3 i32.add ref.null any
              local.get $base local.get $record i32.load i32.add local.get $handler_slot i32.const 3 i32.add i32.sub table.fill $fs_tier0_registers
              local.get $record i32.load offset=20 i32.const 32 i32.and if {save_scope} end
-             local.get $handler local.set $pc br $dispatch"));
+             local.get $handler local.set $pc br $activation"));
         module.get_function_mut("fs_tier0_loop").unwrap().add_instruction(W::Identifier(crate::allocator::flat_body(
             "local.get $record i32.load offset=20 i32.const 5120 i32.and i32.eqz local.set $initialized
              local.get $record i32.load offset=20 i32.const 4096 i32.and if
@@ -2889,11 +2919,11 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
                local.get $frame struct.get $fs_tier0_frame $handler_slot local.get $base i32.add local.set $handler_slot
              end")));
         module.get_function_mut("fs_tier0_loop").unwrap().add_instruction(W::block("$bad", Default::default(), vec![
-            W::r#loop("$dispatch", vec![W::r#try(
+            W::r#loop("$activation", vec![W::r#loop("$dispatch", vec![W::r#try(
                 vec![W::Identifier(crate::allocator::flat_body(&dispatch))],
                 vec![("$JSException".into(), vec![W::Identifier(caught)]),
                      ("$GeneratorReturn".into(), vec![W::Identifier(crate::allocator::flat_body(&format!(
-                        "local.set $acc {direct_abort} local.get $acc throw $GeneratorReturn")))])], None)]),
+                        "local.set $acc {direct_abort} local.get $acc throw $GeneratorReturn")))])], None)])]),
         ]));
         module.get_function_mut("fs_tier0_loop").unwrap().add_instruction(W::Identifier("unreachable\n".into()));
 
