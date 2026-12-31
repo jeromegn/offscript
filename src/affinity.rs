@@ -7,7 +7,8 @@
 //!
 //! A new thread inherits the CPU mask of the thread that creates it. A pinned
 //! guest therefore starts shared or parallel helpers inside [`unpinned`], so
-//! that they keep the CPUs the process was given.
+//! that they keep the CPUs the process was given. If an operator changes the
+//! CPUs of a guest thread, that choice replaces the placement.
 #[cfg(target_os = "linux")]
 use linux as platform;
 #[cfg(not(target_os = "linux"))]
@@ -60,6 +61,7 @@ fn spread(workers: usize, caches: &[Vec<usize>]) -> Vec<usize> {
 
 #[cfg(target_os = "linux")]
 mod linux {
+    use anyhow::Context;
     use std::{cell::Cell, io, mem::size_of};
 
     #[derive(Clone, Copy)]
@@ -79,14 +81,29 @@ mod linux {
         }
     }
 
-    pub(super) fn placements(workers: usize) -> anyhow::Result<Vec<Placement>> {
+    /// The calling thread's CPUs.
+    pub(super) fn current() -> io::Result<libc::cpu_set_t> {
         // SAFETY: an all-zero set is valid, and the kernel writes at most its size.
-        let cpus: Vec<_> = unsafe {
-            let mut allowed: libc::cpu_set_t = std::mem::zeroed();
-            if libc::sched_getaffinity(0, size_of::<libc::cpu_set_t>(), &mut allowed) != 0 {
-                return Err(anyhow::Error::new(io::Error::last_os_error())
-                    .context("OFFSCRIPT_HTTP_AFFINITY could not read the allowed CPUs"));
+        unsafe {
+            let mut set: libc::cpu_set_t = std::mem::zeroed();
+            match libc::sched_getaffinity(0, size_of::<libc::cpu_set_t>(), &mut set) {
+                0 => Ok(set),
+                _ => Err(io::Error::last_os_error()),
             }
+        }
+    }
+
+    /// Move the calling thread from one set to another. False if it was not on
+    /// the first, because its CPUs were changed from outside.
+    fn exchange(from: &libc::cpu_set_t, to: &libc::cpu_set_t) -> bool {
+        // SAFETY: both sets are initialized.
+        current().is_ok_and(|now| unsafe { libc::CPU_EQUAL(&now, from) }) && apply(to).is_ok()
+    }
+
+    pub(super) fn placements(workers: usize) -> anyhow::Result<Vec<Placement>> {
+        let allowed = current().context("OFFSCRIPT_HTTP_AFFINITY could not read the allowed CPUs")?;
+        // SAFETY: an all-zero set is valid, and the indices are below CPU_SETSIZE.
+        let cpus: Vec<_> = unsafe {
             (0..libc::CPU_SETSIZE as usize)
                 .filter(|&cpu| libc::CPU_ISSET(cpu, &allowed))
                 .map(|cpu| {
@@ -108,18 +125,13 @@ mod linux {
     /// A cache for each of `workers`, in proportion to its CPUs. Empty if one
     /// cache has a CPU for every worker, or if that is not known.
     pub(super) fn cache_placements(workers: usize) -> Vec<Placement> {
-        // SAFETY: an all-zero set is valid, and the kernel writes at most its size.
-        let allowed = unsafe {
-            let mut allowed: libc::cpu_set_t = std::mem::zeroed();
-            if libc::sched_getaffinity(0, size_of::<libc::cpu_set_t>(), &mut allowed) != 0 { return Vec::new(); }
-            allowed
-        };
+        let Ok(allowed) = current() else { return Vec::new() };
         // SAFETY: the index is below CPU_SETSIZE.
         let cpus = (0..libc::CPU_SETSIZE as usize).filter(|&cpu| unsafe { libc::CPU_ISSET(cpu, &allowed) });
         let cache = |cpu| std::fs::read_to_string(format!("/sys/devices/system/cpu/cpu{cpu}/cache/index3/shared_cpu_list")).ok();
         let Some(caches) = super::by_cache(cpus, cache) else { return Vec::new() };
         super::spread(workers, &caches).into_iter().map(|cache| {
-            // SAFETY: as above.
+            // SAFETY: an all-zero set is valid, and the indices are as above.
             let own = unsafe {
                 let mut own: libc::cpu_set_t = std::mem::zeroed();
                 for &cpu in &caches[cache] { libc::CPU_SET(cpu, &mut own); }
@@ -144,20 +156,19 @@ mod linux {
     }
 
     /// Run `work` with every allowed CPU, then return a placed guest to its
-    /// own. Other threads pay one thread-local read.
+    /// own. If its CPUs were changed from outside, before or during `work`,
+    /// leave them and forget the placement. Other threads pay one thread-local
+    /// read.
     pub(crate) fn unpinned<T>(work: impl FnOnce() -> T) -> T {
         struct Repin(Option<Box<Placement>>);
         impl Drop for Repin {
             fn drop(&mut self) {
                 if let Some(placement) = self.0.take() {
-                    if apply(&placement.own).is_ok() { PINNED.set(Some(placement)); }
+                    if exchange(&placement.allowed, &placement.own) { PINNED.set(Some(placement)); }
                 }
             }
         }
-        let repin = Repin(PINNED.take());
-        if let Some(placement) = &repin.0 {
-            placement.release();
-        }
+        let _repin = Repin(PINNED.take().filter(|placement| exchange(&placement.own, &placement.allowed)));
         work()
     }
 }
@@ -184,6 +195,7 @@ mod other {
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) mod tests {
     use super::*;
+    use std::mem::size_of;
 
     /// The calling thread's CPUs, as the kernel reports them.
     pub(crate) fn allowed() -> String {
@@ -248,6 +260,35 @@ pub(crate) mod tests {
             assert_eq!(masks.unwrap(), [before.clone(), before.clone()]);
             assert_eq!(crate::target::on_compiler_thread("affinity", |_| Ok::<_, anyhow::Error>(allowed())).unwrap(), before);
             assert_eq!(allowed(), own);
+        });
+    }
+
+    #[test]
+    fn cpus_set_from_outside_replace_the_placement() {
+        // As `taskset -p` does: only the kernel knows of the change.
+        fn set(cpu: usize) -> String {
+            // SAFETY: an all-zero set is valid, the index is in it, and the kernel reads one set.
+            unsafe {
+                let mut one: libc::cpu_set_t = std::mem::zeroed();
+                libc::CPU_SET(cpu, &mut one);
+                assert_eq!(libc::sched_setaffinity(0, size_of::<libc::cpu_set_t>(), &one), 0);
+            }
+            allowed()
+        }
+        let first = platform::current().unwrap();
+        // SAFETY: the index is below CPU_SETSIZE.
+        let first = (0..libc::CPU_SETSIZE as usize).find(|&cpu| unsafe { libc::CPU_ISSET(cpu, &first) }).unwrap();
+        on_pinned_thread(move |_| {
+            if allowed() == first.to_string() { return; } // One CPU.
+            let chosen = set(first);
+            assert_eq!(unpinned(allowed), chosen);
+            assert_eq!(allowed(), chosen);
+        });
+        on_pinned_thread(move |before| {
+            if allowed() == first.to_string() { return; }
+            let chosen = unpinned(|| { assert_eq!(allowed(), before); set(first) });
+            assert_eq!(allowed(), chosen);
+            assert_eq!(unpinned(allowed), chosen);
         });
     }
 }

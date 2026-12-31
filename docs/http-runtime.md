@@ -177,7 +177,9 @@ one cache: with `taskset -c 6-9` on a CPU whose cores 0-7 and 8-15 have a cache
 each, four busy workers can share CPUs 6 and 7 for seconds while 8 and 9 idle.
 Compiler and I/O threads can still use every allowed CPU. Nothing is placed if
 one cache has a CPU for every worker. `OFFSCRIPT_HTTP_AFFINITY=0` turns this
-off, for example if other busy processes share some of the CPUs.
+off, for example if other busy processes share some of the CPUs. If you change
+the CPUs of a worker thread yourself, for example with `taskset -p`, Offscript
+leaves them as you set them.
 
 `OFFSCRIPT_HTTP_AFFINITY=1` instead pins each worker to one CPU of its own.
 The number of allowed CPUs must equal `--workers`, so choose them explicitly.
