@@ -1850,6 +1850,7 @@ mod host_entry_tests {
                     (include_str!("../tests/js/tier0-standalone-shell.js"), include_str!("../tests/js/tier0-standalone-shell.stdout")),
                     (include_str!("../tests/js/tier0-factory-native-child.js"), include_str!("../tests/js/tier0-factory-native-child.stdout")),
                     (include_str!("../tests/js/tier0-suspension-async.js"), include_str!("../tests/js/tier0-suspension-async.stdout")),
+                    (include_str!("../tests/js/wave15-interpreter-activation.js"), include_str!("../tests/js/wave15-interpreter-activation.stdout")),
                 ] {
                     for _ in 0..2 {
                         assert_eq!(super::run_lazy_program(source, &lazy, Default::default()).unwrap(), expected);

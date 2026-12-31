@@ -70,7 +70,8 @@ and shattered into dozens of tiny `.tier` units.
     `$Function` closures in the GC heap are remapped to the super-unit's code
     indices and marks, matching `CODE_TABLES` slots are updated, `late::Callers`
     waiters rebind, and superseded fragmented instances retire cleanly between
-    turns once no live closure or continuation references them.
+    turns once no live closure or continuation references them
+    ([installing consolidated units](warmup-serving.md#installing-consolidated-units)).
   - `OFFSCRIPT_TIER_STATS=1` logs `offscript-tier-consolidate` per consolidated
     super-unit.
   - Every worker plans the same chunks from the same batches. Chunks do not

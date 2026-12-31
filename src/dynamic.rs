@@ -6389,6 +6389,58 @@ impl CanonicalNames<'_> {
     }
 }
 
+/// Where both canonical-name tables and their hash indexes are, for lookups
+/// that borrow only the guest memory.
+struct NameTables {
+    table: usize,
+    index: usize,
+    slots: usize,
+    linked_table: usize,
+    linked_count: usize,
+    linked_index: usize,
+    /// Zero while the index does not cover the whole linked table.
+    linked_slots: usize,
+}
+
+impl NameTables {
+    fn read<T: crate::embedding::Host>(
+        caller: &mut impl wasmtime::AsContextMut<Data = T>,
+        runtime: wasmtime::Instance,
+        memory: wasmtime::Memory,
+    ) -> Result<Self> {
+        let (table, count) = name_table(caller, runtime, memory)?;
+        let indexed = global_i32(caller, runtime, RuntimeGlobal::UnitIndexCount)? as u32 == count;
+        Ok(NameTables {
+            table: global_i32(caller, runtime, RuntimeGlobal::DataOffsetsOffset)? as usize,
+            index: global_i32(caller, runtime, RuntimeGlobal::StringIndexOffset)? as usize,
+            slots: global_i32(caller, runtime, RuntimeGlobal::StringIndexSize)? as usize,
+            linked_table: table as usize,
+            linked_count: count as usize,
+            linked_index: global_i32(caller, runtime, RuntimeGlobal::UnitIndexOffset)? as usize,
+            linked_slots: if indexed { global_i32(caller, runtime, RuntimeGlobal::UnitIndexSize)? as usize } else { 0 },
+        })
+    }
+
+    /// Whether `find` probes an index instead of reading a whole table.
+    fn indexed(&self) -> bool {
+        self.slots != 0 && (self.linked_slots != 0 || self.linked_count == 0)
+    }
+
+    /// The canonical offset of UTF-16 `text`, if it has one.
+    fn find(&self, data: &[u8], text: &[u8]) -> Result<Option<u32>> {
+        let hash = name_hash(text);
+        let count = if self.table == 0 { 0 } else { read_u32(data, self.table)? as usize };
+        let baseline = CanonicalNames { data, table: self.table, count, index: self.index, slots: self.slots };
+        if let Some(offset) = baseline.find(text, hash)? {
+            return Ok(Some(offset));
+        }
+        CanonicalNames {
+            data, table: self.linked_table, count: self.linked_count,
+            index: self.linked_index, slots: self.linked_slots,
+        }.find(text, hash)
+    }
+}
+
 /// Validate before native deserialization or changing the arena cursor, data,
 /// names or code table. No host name list is materialized on this path.
 fn validate_native_names<'a, T: crate::embedding::Host>(
@@ -6711,6 +6763,78 @@ mod tests {
                 ]).unwrap_err();
                 assert_eq!(error.to_string(), reason);
             }
+        }
+    }
+
+    /// The searches that settle a consolidation read the heap directly: they
+    /// must return what `ArrayRef::get` and `StructRef::field` would.
+    #[test]
+    fn heap_searches_read_exact_structs_without_rooting_the_others() {
+        use wasmtime::offscript::{gc_array_struct_i32_values, gc_heap_exact_struct_refs_where};
+        use wasmtime::{
+            AnyRef, ArrayRef, ArrayRefPre, ArrayType, Collector, Config, Engine, FieldType, Finality, I31, Mutability,
+            RefType, HeapType, StorageType, Store, StructRef, StructRefPre, StructType, Val, ValType,
+        };
+
+        let field = |ty| FieldType::new(Mutability::Var, StorageType::ValType(ty));
+        for collector in [Collector::Copying, Collector::MarkCompact, Collector::Generational] {
+            let mut config = Config::new();
+            config.wasm_gc(true).wasm_function_references(true).collector(collector);
+            let engine = Engine::new(&config).unwrap();
+            let parent = StructType::with_finality_and_supertype(
+                &engine, Finality::NonFinal, None, [field(ValType::I64), field(ValType::I32)],
+            ).unwrap();
+            let child = StructType::with_finality_and_supertype(
+                &engine, Finality::Final, Some(&parent), [field(ValType::I64), field(ValType::I32), field(ValType::I32)],
+            ).unwrap();
+            let refs = ArrayType::new(&engine, field(ValType::Ref(RefType::new(true, HeapType::Any))));
+            let numbers = ArrayType::new(&engine, field(ValType::I32));
+            let mut store = Store::new(&engine, ());
+            let parents = StructRefPre::new(&mut store, parent.clone());
+            let children = StructRefPre::new(&mut store, child.clone());
+            let mut elements = vec![Val::AnyRef(None), Val::AnyRef(Some(AnyRef::from_i31(&mut store, I31::wrapping_u32(7))))];
+            for n in 0..20 {
+                let object = if n % 5 == 4 {
+                    StructRef::new(&mut store, &children, &[Val::I64(-1), Val::I32(n), Val::I32(-n)])
+                } else {
+                    StructRef::new(&mut store, &parents, &[Val::I64(-1), Val::I32(n)])
+                }.unwrap();
+                elements.push(Val::AnyRef(Some(object.to_anyref())));
+            }
+            let pre = ArrayRefPre::new(&mut store, refs);
+            let array = ArrayRef::new_fixed(&mut store, &pre, &elements).unwrap();
+            store.gc(None).unwrap();
+
+            let mut seen = Vec::new();
+            gc_array_struct_i32_values(&store, &array, &parent, 1, |index, n| seen.push((index, n))).unwrap();
+            let expected: Vec<_> = (0..20).filter(|n| n % 5 != 4).map(|n| (n as u32 + 2, n)).collect();
+            assert_eq!(seen, expected);
+            seen.clear();
+            gc_array_struct_i32_values(&store, &array, &child, 2, |index, n| seen.push((index, n))).unwrap();
+            assert_eq!(seen, [(6, -4), (11, -9), (16, -14), (21, -19)]);
+
+            let found = gc_heap_exact_struct_refs_where(&mut store, &parent, 1, |n| n % 3 == 0).unwrap().unwrap();
+            let mut values: Vec<_> = found.iter().map(|value| {
+                let object = value.any_ref().unwrap().unwrap().unwrap_struct(&store).unwrap();
+                let n = object.field(&mut store, 1).unwrap().unwrap_i32();
+                object.set_field(&mut store, 1, Val::I32(100 + n)).unwrap();
+                object.field(&mut store, 1).unwrap().unwrap_i32()
+            }).collect();
+            values.sort_unstable();
+            assert_eq!(values, [100, 103, 106, 112, 115, 118], "subtypes 9 and 14 do not match");
+            seen.clear();
+            gc_array_struct_i32_values(&store, &array, &parent, 1, |index, n| seen.push((index, n))).unwrap();
+            assert_eq!(seen.iter().filter(|(_, n)| *n >= 100).count(), 6);
+
+            let pre = ArrayRefPre::new(&mut store, numbers);
+            let numbers = ArrayRef::new_fixed(&mut store, &pre, &[Val::I32(1)]).unwrap();
+            let unexpected = |_, _| panic!("a refused search visited an element");
+            assert_eq!(gc_array_struct_i32_values(&store, &numbers, &parent, 1, unexpected).unwrap_err().to_string(),
+                "array elements are not references");
+            assert_eq!(gc_array_struct_i32_values(&store, &array, &parent, 0, unexpected).unwrap_err().to_string(),
+                "field 0 is not an i32 field");
+            assert_eq!(gc_heap_exact_struct_refs_where(&mut store, &parent, 0, |_| panic!("refused")).unwrap_err().to_string(),
+                "field 0 is not an i32 field");
         }
     }
 

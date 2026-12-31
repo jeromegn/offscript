@@ -359,6 +359,14 @@ const MAX_SINGLE_UNIT_TIER2_PER_STORE: u8 = 32;
 const MAX_DEFAULT_SINGLE_UNIT_TIER2_PER_STORE: u8 = 4;
 const MAX_CONSOLIDATE_FUNCTIONS_PER_BASE: usize = 512;
 const MAX_RETIRED_UNITS: usize = 256;
+
+/// Superseded code indices with `(new code, old flags, new flags)`.
+type CodeRemap = std::collections::HashMap<u32, (u32, u32, u32)>;
+
+/// Minor collections after which `settle_installs` looks again for the
+/// closures that kept a retired unit. New closures take the new code, so the
+/// old ones can only disappear in a collection, and mostly in a full one.
+const RETIRED_RECHECK_MINORS: u64 = 32;
 /// From this many functions on, a first unit follows another worker's even if
 /// that has some which are cold here. Smaller ones compile fast.
 const SHARED_UNIT: usize = 8;
@@ -660,6 +668,11 @@ pub(super) struct Queue {
     in_flight_shapes: std::collections::HashMap<u64, Arc<crate::lookups::compact_ic::HarvestedSnapshots>>,
     /// Superseded fragmented instances waiting to retire cleanly between turns.
     retired_units: Vec<RetiredUnit>,
+    /// The minor and full collection counts when `settle_installs` last left
+    /// `retired_units` waiting for the closures that hold their code.
+    retired_checked: Option<(u64, u64)>,
+    /// Superseded bodies whose live closures `settle_installs` has to rewrite.
+    remap: CodeRemap,
 }
 
 impl Queue {
@@ -1917,27 +1930,33 @@ fn valid_harvested_shape_set<T: crate::embedding::Host>(
         return Ok(valid);
     };
     let hints = hints_any.unwrap_array(&outer).map_err(|e| anyhow::anyhow!("{e:#}"))?;
-    let len = hints.len(&outer).map_err(|e| anyhow::anyhow!("{e:#}"))?;
-    if len == 0 {
-        return Ok(valid);
-    }
     const SHAPE_KEYS_FIELD: usize = 2;
     const SHAPE_COUNT_FIELD: usize = 3;
     const SHAPE_ID_FIELD: usize = 4;
     const SHAPE_ATTRS_FIELD: usize = 6;
-    let mut base = 0u32;
-    while base < len {
-        let chunk_end = (base + 64).min(len);
+    let element = hints.ty(&outer).map_err(|e| anyhow::anyhow!("{e:#}"))?.element_type();
+    let Some(shape_ty) = element.as_val_type().and_then(|ty| ty.as_ref())
+        .and_then(|ty| ty.heap_type().as_concrete_struct().cloned())
+    else {
+        return Ok(valid);
+    };
+    // Find the wanted shapes without rooting the others: the table holds every
+    // shape of the Store, and each `StructRef::field` takes the engine's type
+    // registry lock, which the other workers of a server contend for.
+    let mut found = Vec::new();
+    wasmtime::offscript::gc_array_struct_i32_values(&outer, &hints, &shape_ty, SHAPE_ID_FIELD, |index, id| {
+        let shape_word = id.saturating_add(1);
+        if needed.contains_key(&shape_word) {
+            found.push((index, shape_word));
+        }
+    })
+    .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+    for chunk in found.chunks(64) {
         let mut scope = wasmtime::RootScope::new(&mut outer);
-        for idx in base..chunk_end {
+        for &(idx, shape_word) in chunk {
             let val = hints.get(&mut scope, idx).map_err(|e| anyhow::anyhow!("{e:#}"))?;
             let Some(shape_any) = val.any_ref().flatten().copied() else { continue };
             let shape = shape_any.unwrap_struct(&scope).map_err(|e| anyhow::anyhow!("{e:#}"))?;
-            let id = shape
-                .field(&mut scope, SHAPE_ID_FIELD)
-                .map_err(|e| anyhow::anyhow!("{e:#}"))?
-                .unwrap_i32();
-            let shape_word = id.saturating_add(1);
             let Some(reqs) = needed.remove(&shape_word) else { continue };
             let attrs_any = shape
                 .field(&mut scope, SHAPE_ATTRS_FIELD)
@@ -2052,7 +2071,6 @@ fn valid_harvested_shape_set<T: crate::embedding::Host>(
                 return Ok(valid);
             }
         }
-        base = chunk_end;
     }
     Ok(valid)
 }
@@ -2136,6 +2154,8 @@ pub fn enable_background_tier_up<T: crate::embedding::Host>(
         in_flight_feedback: Default::default(),
         in_flight_shapes: Default::default(),
         retired_units: Vec::new(),
+        retired_checked: None,
+        remap: Default::default(),
         acknowledge,
         pending: Vec::new(),
         #[cfg(feature = "http")]
@@ -2599,6 +2619,33 @@ fn late_names(
     Ok(late)
 }
 
+/// Every canonical name's offset, from the request's `names`, the runtime's
+/// own table and the entries linked since `names` was read.
+fn canonical_offsets<'a>(
+    names: &'a [(u32, Vec<u8>)], data: &'a [u8], tables: &NameTables,
+) -> std::collections::HashMap<&'a [u8], i32> {
+    let mut map: std::collections::HashMap<&[u8], i32> = names
+        .iter()
+        .filter_map(|(offset, text)| Some((text.as_slice(), i32::try_from(*offset).ok()?)))
+        .collect();
+    let mut add = |table: usize, from: usize, to: usize| {
+        for row in (from..to).map(|index| table + 4 + index * 8) {
+            let (Ok(offset), Ok(length)) = (read_u32(data, row), read_u32(data, row + 4)) else { break };
+            let start = offset as usize;
+            if let (Ok(offset @ 1..), Some(text)) = (i32::try_from(offset), data.get(start..start + length as usize * 2)) {
+                map.entry(text).or_insert(offset);
+            }
+        }
+    };
+    if tables.table != 0 && let Ok(count) = read_u32(data, tables.table) {
+        add(tables.table, 0, count as usize);
+    }
+    if tables.linked_table != 0 {
+        add(tables.linked_table, names.len(), tables.linked_count);
+    }
+    map
+}
+
 fn take_requests<T: crate::embedding::Host>(
     store: &mut impl wasmtime::AsContextMut<Data = T>, limit: usize, finish: bool,
 ) -> Result<Vec<TierUpRequest>> {
@@ -2611,7 +2658,7 @@ fn take_requests<T: crate::embedding::Host>(
         .and_then(|s| s.background.as_ref())
         .is_some_and(|q| !q.retired_units.is_empty())
     {
-        let _ = drain_retired_units(&mut store);
+        let _ = settle_installs(&mut store);
     }
     let started = store
         .data()
@@ -2671,8 +2718,7 @@ fn take_requests<T: crate::embedding::Host>(
         .get_cached_table(&mut store, export_key!("table/fs_js_code_table"))
         .map_or(0, |t| t.size(&store) as usize);
     let directory = global_i32(&mut store, runtime, RuntimeGlobal::Tier0Directory)? as usize;
-    let static_names_table = global_i32(&mut store, runtime, RuntimeGlobal::DataOffsetsOffset)? as usize;
-    let (live_unit_names_table, live_unit_names_count) = name_table(&mut store, runtime, memory)?;
+    let name_tables = NameTables::read(&mut store, runtime, memory)?;
     let link_runtime = store.engine().offscript_links_imports()
         .then(|| runtime.module(&store).clone());
     let (data, host) = memory.data_and_store_mut(&mut store);
@@ -2970,52 +3016,17 @@ fn take_requests<T: crate::embedding::Host>(
                 }
             }
             if state.options.optimize_lookups && !saved.fragments.is_empty() {
-                let canon_names: std::collections::HashMap<&[u8], i32> =
-                    if crate::tier0::read_feedback::enabled() || crate::lookups::compact_ic::enabled() {
-                        let mut map: std::collections::HashMap<&[u8], i32> = names
-                            .iter()
-                            .filter_map(|(off, bytes)| i32::try_from(*off).ok().map(|o| (bytes.as_slice(), o)))
-                            .collect();
-                        let mut scan_table = |table_addr: usize, from: usize, to: usize| {
-                            if table_addr == 0 {
-                                return;
-                            }
-                            for idx in from..to {
-                                let Some(row_at) = (idx.checked_mul(8))
-                                    .and_then(|b| table_addr.checked_add(4)?.checked_add(b))
-                                else {
-                                    break;
-                                };
-                                if let (Ok(off), Ok(len_u16)) =
-                                    (read_u32(data, row_at), read_u32(data, row_at + 4))
-                                    && let Ok(off_i32) = i32::try_from(off)
-                                    && off_i32 > 0
-                                    && let Some(bytes) = (len_u16 as usize)
-                                        .checked_mul(2)
-                                        .and_then(|byte_len| {
-                                            data.get((off as usize)..(off as usize).checked_add(byte_len)?)
-                                        })
-                                {
-                                    map.entry(bytes).or_insert(off_i32);
-                                }
-                            }
-                        };
-                        if static_names_table != 0
-                            && let Ok(static_count) = read_u32(data, static_names_table)
-                        {
-                            scan_table(static_names_table, 0, static_count as usize);
-                        }
-                        if (live_unit_names_count as usize) > names.len() {
-                            scan_table(
-                                live_unit_names_table as usize,
-                                names.len(),
-                                live_unit_names_count as usize,
-                            );
-                        }
-                        map
-                    } else {
-                        std::collections::HashMap::new()
-                    };
+                // The runtime's own index answers for the few names that the
+                // sites use. Without one, read all the names once.
+                let canon_names = if name_tables.indexed() { None } else {
+                    Some(canonical_offsets(&names, data, &name_tables))
+                };
+                let canonical = |text: &[u8]| -> Option<i32> {
+                    match &canon_names {
+                        Some(offsets) => offsets.get(text).copied(),
+                        None => i32::try_from(name_tables.find(data, text).ok()??).ok(),
+                    }
+                };
                 let mut seen_fns = std::collections::HashSet::new();
                 for frag in saved.fragments.iter().rev() {
                     for fn_layout in &frag.ic_layout {
@@ -3046,7 +3057,7 @@ fn take_requests<T: crate::embedding::Host>(
                                 continue;
                             };
                             if crate::lookups::compact_ic::enabled()
-                                && let Some(&canon_off) = canon_names.get(site.name_bytes.as_slice())
+                                && let Some(canon_off) = canonical(site.name_bytes.as_slice())
                                 && canon_off > 0
                             {
                                 let harvested = match site.kind {
@@ -3073,7 +3084,7 @@ fn take_requests<T: crate::embedding::Host>(
                                 && let Some(hint) = crate::tier0::read_feedback::hint_from_cell(cell)
                                 && !(site.kind == crate::lookups::compact_ic::IcSiteKind::Method
                                     && hint == crate::tier0::read_feedback::Hint::Missing)
-                                && let Some(&canon_off) = canon_names.get(site.name_bytes.as_slice())
+                                && let Some(canon_off) = canonical(site.name_bytes.as_slice())
                             {
                                 fn_hints.push((canon_off, hint));
                             }
@@ -3472,19 +3483,36 @@ fn read_lazy_bodies<T: crate::embedding::Host>(
     Ok(out)
 }
 
-/// Rewrite live `$Function` objects from superseded fragment code indices to the
-/// consolidated super-unit's indices (keeping protocol/leaf/binding marks exact)
-/// and copy `CODE_TABLES[new_code]` into `CODE_TABLES[old_code]` when the ABI
-/// contract matches. Returns `(remapped_closures, copied_table_slots)`.
-fn remap_consolidated_closures<T: crate::embedding::Host>(
+/// Add bodies replaced by a consolidated unit to those whose closures still
+/// wait. One replaced again meanwhile goes straight to the last code: the
+/// code in between can be released with its unit.
+fn supersede(waiting: &mut CodeRemap, replaced: CodeRemap) {
+    for entry in waiting.values_mut() {
+        if let Some(&(code, _, flags)) = replaced.get(&entry.0) {
+            (entry.0, entry.2) = (code, flags);
+        }
+    }
+    waiting.extend(replaced);
+}
+
+/// Whether to look again for the closures that kept a retired unit when the
+/// `(minor, full)` collection counts were `checked`. They can only disappear
+/// in a collection. Collectors that do not count report zeros.
+fn recheck_retired(checked: Option<(u64, u64)>, (minor, full): (u64, u64)) -> bool {
+    checked.is_none_or(|(minors, fulls)| {
+        (minor, full) == (0, 0) || full != fulls || minor.wrapping_sub(minors) >= RETIRED_RECHECK_MINORS
+    })
+}
+
+/// Copy `CODE_TABLES[new_code]` into `CODE_TABLES[old_code]` for every
+/// superseded body whose ABI contract matches, so callers that hold the old
+/// index run the consolidated code. Returns the number of copied elements.
+fn copy_consolidated_entries<T: crate::embedding::Host>(
     store: &mut wasmtime::StoreContextMut<'_, T>,
     runtime: wasmtime::Instance,
-    remap: &std::collections::HashMap<u32, (u32, u32, u32)>,
-) -> Result<(usize, usize)> {
-    if remap.is_empty() {
-        return Ok((0, 0));
-    }
-    let mut copied_tables = 0usize;
+    remap: &CodeRemap,
+) -> usize {
+    let mut copied = 0usize;
     let contract_mask = !crate::call_protocol::BINDING_BITS;
     let tables: Vec<_> = CODE_TABLES
         .iter()
@@ -3498,108 +3526,156 @@ fn remap_consolidated_closures<T: crate::embedding::Host>(
             if let Some(val) = table.get(&mut *store, u64::from(new_code))
                 && table.set(&mut *store, u64::from(old_code), val).is_ok()
             {
-                copied_tables += 1;
+                copied += 1;
             }
         }
     }
-    let mut remapped_closures = 0usize;
-    let function_ty = runtime
-        .get_cached_func(&mut *store, export_key!("func/fs_function_with_site"))
-        .and_then(|f| f.ty(&*store).params().next())
-        .and_then(|v| v.as_ref()?.heap_type().as_concrete_struct().cloned())
-        .filter(|ty| {
-            use wasmtime::{StorageType, ValType};
-            let is_i32 = |idx: usize| {
-                ty.field(idx).is_some_and(|f| matches!(f.element_type(), StorageType::ValType(ValType::I32)))
-            };
-            ty.fields().len() == 9 && is_i32(FUNCTION_CODE_FIELD) && is_i32(6) && is_i32(7)
-        });
-    if let Some(function_ty) = function_ty {
-        let mut scope = wasmtime::RootScope::new(&mut *store);
-        if let Some(live) = wasmtime::offscript::gc_heap_exact_struct_refs(&mut scope, &function_ty)
-            .map_err(|e| anyhow::anyhow!("{e:#}"))?
-        {
-            const PLAIN_MASK: i32 = crate::call_protocol::PLAIN | crate::call_protocol::AGNOSTIC;
-            for item in live {
-                let Some(func) = item.any_ref().flatten().and_then(|r| r.as_struct(&scope).ok().flatten()) else { continue };
-                let old_code = func.field(&mut scope, FUNCTION_CODE_FIELD)
-                    .map_err(|e| anyhow::anyhow!("{e:#}"))?
-                    .unwrap_i32() as u32;
-                let Some(&(new_code, _old_flags, new_flags)) = remap.get(&old_code) else { continue };
-                func.set_field(&mut scope, FUNCTION_CODE_FIELD, wasmtime::Val::I32(new_code as i32))
-                    .map_err(|e| anyhow::anyhow!("{e:#}"))?;
-                let old_strict = func.field(&mut scope, 7)
-                    .map_err(|e| anyhow::anyhow!("{e:#}"))?
-                    .unwrap_i32();
-                let new_strict = (old_strict & !PLAIN_MASK) | ((new_flags as i32) & PLAIN_MASK);
-                if new_strict != old_strict {
-                    func.set_field(&mut scope, 7, wasmtime::Val::I32(new_strict))
-                        .map_err(|e| anyhow::anyhow!("{e:#}"))?;
-                }
-                let old_builtin = func.field(&mut scope, 6)
-                    .map_err(|e| anyhow::anyhow!("{e:#}"))?
-                    .unwrap_i32();
-                let mut new_builtin = if (new_flags as i32) & crate::call_protocol::LEAF != 0 {
-                    old_builtin | crate::call_protocol::LEAF_BUILTIN
-                } else {
-                    old_builtin & !crate::call_protocol::LEAF_BUILTIN
-                };
-                if new_strict & 16 != 0 {
-                    new_builtin = (new_builtin & !crate::call_protocol::BINDING_BUILTIN)
-                        | (((new_flags as i32) >> 4) & crate::call_protocol::BINDING_BUILTIN);
-                }
-                if new_builtin != old_builtin {
-                    func.set_field(&mut scope, 6, wasmtime::Val::I32(new_builtin))
-                        .map_err(|e| anyhow::anyhow!("{e:#}"))?;
-                }
-                remapped_closures += 1;
-            }
-        }
-    }
-    Ok((remapped_closures, copied_tables))
+    copied
 }
 
-/// Release superseded fragmented instances once between guest turns and no live
-/// `$Function` references any un-remapped slot in their code range.
-fn drain_retired_units<T: crate::embedding::Host>(
+/// Finish the consolidations installed since the last call: point the live
+/// closures of superseded bodies at the new code (keeping protocol, leaf and
+/// binding marks exact), and between guest turns release the superseded
+/// instances whose code no live closure uses. Both need every live closure,
+/// so one walk of the heap serves both and every unit installed together.
+/// Until then the old code keeps working: its instances are still there.
+/// Returns `(rewritten closures, released instances)`.
+fn settle_installs<T: crate::embedding::Host>(
     store: &mut wasmtime::StoreContextMut<'_, T>,
-) -> Result<usize> {
-    let runtime = {
-        let Some(state) = store.data().offscript().dynamic.as_ref() else { return Ok(0) };
-        if state.background.as_ref().is_none_or(|q| q.retired_units.is_empty()) {
-            return Ok(0);
-        }
-        state.runtime
-    };
-    if !wasmtime::WasmBacktrace::force_capture(&*store).frames().is_empty() {
-        return Ok(0);
+) -> Result<(usize, usize)> {
+    if !tier_stats() {
+        return settle_installs_now(store);
     }
-    if global_i32(&mut *store, runtime, RuntimeGlobal::Tier0Top)? != 0 {
-        return Ok(0);
+    let codes = store.data().offscript().dynamic.as_ref().and_then(|s| s.background.as_ref()).map_or(0, |q| q.remap.len());
+    let started = thread_cpu_ms();
+    let settled = settle_installs_now(store)?;
+    if codes != 0 || settled != (0, 0) {
+        eprintln!("offscript-tier-settle: {}", serde_json::json!({
+            "remapped_codes": codes, "remapped_closures": settled.0, "retired_units": settled.1,
+            "ms": thread_cpu_ms() - started,
+        }));
+    }
+    Ok(settled)
+}
+
+fn settle_installs_now<T: crate::embedding::Host>(
+    store: &mut wasmtime::StoreContextMut<'_, T>,
+) -> Result<(usize, usize)> {
+    let Some(state) = store.data_mut().offscript_mut().dynamic.as_mut() else { return Ok((0, 0)) };
+    let runtime = state.runtime;
+    let Some(queue) = state.background.as_mut() else { return Ok((0, 0)) };
+    let mut remap = std::mem::take(&mut queue.remap);
+    let retired = !queue.retired_units.is_empty();
+    let checked = queue.retired_checked;
+    if remap.is_empty() && !retired {
+        return Ok((0, 0));
+    }
+    let (_, _, _, _, minor, full) = wasmtime::AsContext::as_context(&*store).gc_heap_quick_stats();
+    let release = retired
+        && recheck_retired(checked, (minor, full))
+        && wasmtime::WasmBacktrace::force_capture(&*store).frames().is_empty()
+        && global_i32(&mut *store, runtime, RuntimeGlobal::Tier0Top)? == 0;
+    if remap.is_empty() && !release {
+        return Ok((0, 0));
     }
     let function_ty = runtime
         .get_cached_func(&mut *store, export_key!("func/fs_function_with_site"))
         .and_then(|f| f.ty(&*store).params().next())
-        .and_then(|v| v.as_ref()?.heap_type().as_concrete_struct().cloned())
-        .filter(|ty| {
-            use wasmtime::{StorageType, ValType};
-            ty.field(FUNCTION_CODE_FIELD)
-                .is_some_and(|f| matches!(f.element_type(), StorageType::ValType(ValType::I32)))
-        });
-    let Some(function_ty) = function_ty else { return Ok(0) };
-    let mut live = std::collections::BTreeSet::<u32>::new();
-    let mut record = |code: i32| {
-        if let Ok(code) = u32::try_from(code) {
-            live.insert(code);
+        .and_then(|v| v.as_ref()?.heap_type().as_concrete_struct().cloned());
+    let Some(function_ty) = function_ty else { return Ok((0, 0)) };
+    let is_i32 = |field: usize| {
+        use wasmtime::{StorageType, ValType};
+        function_ty.field(field).is_some_and(|f| matches!(f.element_type(), StorageType::ValType(ValType::I32)))
+    };
+    if !is_i32(FUNCTION_CODE_FIELD) {
+        return Ok((0, 0));
+    }
+    if function_ty.fields().len() != 9 || !is_i32(6) || !is_i32(7) {
+        remap.clear();
+    }
+    // One mark per code index between the lowest and the highest one asked
+    // about, so that a closure costs one load.
+    const REWRITE: u8 = 1;
+    const LIVE: u8 = 2;
+    let (first, mut marks) = {
+        let units = &store.data().offscript().dynamic.as_ref().unwrap().background.as_ref().unwrap().retired_units;
+        let ranges = units.iter().filter(|_| release).map(|unit| unit.code.clone())
+            .chain(remap.keys().map(|&code| code..code + 1));
+        let (first, end) = ranges.fold((u32::MAX, 0), |(first, end), range| (first.min(range.start), end.max(range.end)));
+        (first, vec![0u8; end.saturating_sub(first) as usize])
+    };
+    for code in remap.keys() {
+        marks[(code - first) as usize] = REWRITE;
+    }
+    let mark_live = |marks: &mut [u8], code: i32| {
+        if let Some(mark) = marks.get_mut((code as u32).wrapping_sub(first) as usize) {
+            *mark |= LIVE;
         }
     };
-    let walked = wasmtime::offscript::gc_heap_struct_i32_queries(
-        &*store,
-        &mut [(&function_ty, FUNCTION_CODE_FIELD, &mut record)],
-    )
-    .map_err(|e| anyhow::anyhow!("{e:#}"))?;
-    if !walked {
-        return Ok(0);
+    let mut rewritten = 0usize;
+    if !remap.is_empty() {
+        let mut scope = wasmtime::RootScope::new(&mut *store);
+        // Root only the closures to rewrite: a server holds thousands of others.
+        let found = wasmtime::offscript::gc_heap_exact_struct_refs_where(
+            &mut scope, &function_ty, FUNCTION_CODE_FIELD,
+            |code| match marks.get_mut((code as u32).wrapping_sub(first) as usize) {
+                Some(&mut REWRITE) => true,
+                Some(mark) => { *mark |= LIVE; false }
+                None => false,
+            },
+        )
+        .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+        let Some(found) = found else { return Ok((0, 0)) };
+        const PLAIN_MASK: i32 = crate::call_protocol::PLAIN | crate::call_protocol::AGNOSTIC;
+        for item in found {
+            let Some(func) = item.any_ref().flatten().and_then(|r| r.as_struct(&scope).ok().flatten()) else { continue };
+            let old_code = func.field(&mut scope, FUNCTION_CODE_FIELD)
+                .map_err(|e| anyhow::anyhow!("{e:#}"))?
+                .unwrap_i32() as u32;
+            let Some(&(new_code, _old_flags, new_flags)) = remap.get(&old_code) else { continue };
+            func.set_field(&mut scope, FUNCTION_CODE_FIELD, wasmtime::Val::I32(new_code as i32))
+                .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+            mark_live(&mut marks, new_code as i32);
+            let old_strict = func.field(&mut scope, 7)
+                .map_err(|e| anyhow::anyhow!("{e:#}"))?
+                .unwrap_i32();
+            let new_strict = (old_strict & !PLAIN_MASK) | ((new_flags as i32) & PLAIN_MASK);
+            if new_strict != old_strict {
+                func.set_field(&mut scope, 7, wasmtime::Val::I32(new_strict))
+                    .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+            }
+            let old_builtin = func.field(&mut scope, 6)
+                .map_err(|e| anyhow::anyhow!("{e:#}"))?
+                .unwrap_i32();
+            let mut new_builtin = if (new_flags as i32) & crate::call_protocol::LEAF != 0 {
+                old_builtin | crate::call_protocol::LEAF_BUILTIN
+            } else {
+                old_builtin & !crate::call_protocol::LEAF_BUILTIN
+            };
+            if new_strict & 16 != 0 {
+                new_builtin = (new_builtin & !crate::call_protocol::BINDING_BUILTIN)
+                    | (((new_flags as i32) >> 4) & crate::call_protocol::BINDING_BUILTIN);
+            }
+            if new_builtin != old_builtin {
+                func.set_field(&mut scope, 6, wasmtime::Val::I32(new_builtin))
+                    .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+            }
+            rewritten += 1;
+        }
+    }
+    if !release {
+        return Ok((rewritten, 0));
+    }
+    // The walk above saw every closure, unless functions can have subtypes.
+    if remap.is_empty() || !function_ty.finality().is_final() {
+        let walked = wasmtime::offscript::gc_heap_struct_i32_queries(
+            &*store,
+            &mut [(&function_ty, FUNCTION_CODE_FIELD, &mut |code| mark_live(&mut marks, code))],
+        )
+        .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+        if !walked {
+            return Ok((rewritten, 0));
+        }
     }
     let candidates: Vec<wasmtime::Instance> = {
         let state = store.data_mut().offscript_mut().dynamic.as_mut().unwrap();
@@ -3607,16 +3683,18 @@ fn drain_retired_units<T: crate::embedding::Host>(
         let queue = state.background.as_mut().unwrap();
         // Drop any entry already released by `release_unused_script_units`.
         queue.retired_units.retain(|u| active.iter().any(|(inst, _, _)| *inst == u.instance));
+        queue.retired_checked = Some((minor, full));
         let mut out = Vec::new();
         for unit in &queue.retired_units {
-            if live.range(unit.code.clone()).next().is_none() && !out.contains(&unit.instance) {
+            let codes = (unit.code.start - first) as usize..(unit.code.end - first) as usize;
+            if marks[codes].iter().all(|mark| mark & LIVE == 0) && !out.contains(&unit.instance) {
                 out.push(unit.instance);
             }
         }
         out
     };
     if candidates.is_empty() {
-        return Ok(0);
+        return Ok((rewritten, 0));
     }
     let clear: Vec<_> = CODE_TABLES
         .iter()
@@ -3649,7 +3727,7 @@ fn drain_retired_units<T: crate::embedding::Host>(
             }
         }
     }
-    Ok(gone.len())
+    Ok((rewritten, gone.len()))
 }
 
 /// Whether a unit with more functions than `ticket` asked for can still be
@@ -3701,6 +3779,20 @@ fn whole_unit_fits<T: crate::embedding::Host>(
 /// cancelled, already installed or foreign-realm tickets without touching Wasm.
 /// A linking/trap error requires discarding the realm, as for dynamic linking.
 pub fn install_tier_up<T: crate::embedding::Host>(
+    store: &mut impl wasmtime::AsContextMut<Data = T>,
+    compiled: CompiledTierUp,
+) -> Result<bool> {
+    let mut store = store.as_context_mut();
+    let installed = install_unsettled(&mut store, compiled)?;
+    if installed {
+        settle_installs(&mut store)?;
+    }
+    Ok(installed)
+}
+
+/// `install_tier_up` without the heap walk that ends it, for a caller that
+/// installs several units: it must call `settle_installs` after the last one.
+fn install_unsettled<T: crate::embedding::Host>(
     store: &mut impl wasmtime::AsContextMut<Data = T>,
     compiled: CompiledTierUp,
 ) -> Result<bool> {
@@ -3915,13 +4007,13 @@ pub fn install_tier_up<T: crate::embedding::Host>(
             "since_open_ms": opened_at.map_or(0., |at| at.elapsed().as_secs_f64() * 1e3), "cached": compiled.cached,
         }));
     }
-    let (remapped_codes, remapped_closures, copied_tables) = if is_consolidate && !old_bodies.is_empty() {
+    let (remapped_codes, copied_tables) = if is_consolidate && !old_bodies.is_empty() {
         let new_bodies = read_lazy_bodies(&mut store, runtime, base, &consolidate_ids)?;
         let new_map: std::collections::HashMap<u32, (u32, u32)> = new_bodies
             .into_iter()
             .map(|(id, code, flags)| (id, (code, flags)))
             .collect();
-        let mut remap = std::collections::HashMap::new();
+        let mut remap = CodeRemap::new();
         for (id, old_code, old_flags) in old_bodies {
             if let Some(&(new_code, new_flags)) = new_map.get(&id)
                 && old_code != new_code
@@ -3929,10 +4021,12 @@ pub fn install_tier_up<T: crate::embedding::Host>(
                 remap.insert(old_code, (new_code, old_flags, new_flags));
             }
         }
-        let (closures, tables) = remap_consolidated_closures(&mut store, runtime, &remap)?;
-        (remap.len(), closures, tables)
+        let copied = copy_consolidated_entries(&mut store, runtime, &remap);
+        let codes = remap.len();
+        supersede(&mut store.data_mut().offscript_mut().dynamic.as_mut().unwrap().background.as_mut().unwrap().remap, remap);
+        (codes, copied)
     } else {
-        (0, 0, 0)
+        (0, 0)
     };
     let state = store.data_mut().offscript_mut().dynamic.as_mut().unwrap();
     let store_id = state.id;
@@ -4048,6 +4142,7 @@ pub fn install_tier_up<T: crate::embedding::Host>(
                         if covered {
                             superseded_count += 1;
                             if queue.retired_units.len() < MAX_RETIRED_UNITS {
+                                queue.retired_checked = None;
                                 queue.retired_units.push(RetiredUnit {
                                     base,
                                     instance: frag.instance,
@@ -4146,11 +4241,6 @@ pub fn install_tier_up<T: crate::embedding::Host>(
             }
         }
     }
-    let retired_now = if !store.data().offscript().dynamic.as_ref().unwrap().background.as_ref().unwrap().retired_units.is_empty() {
-        drain_retired_units(&mut store)?
-    } else {
-        0
-    };
     if is_consolidate && tier_stats() {
         eprintln!("offscript-tier-consolidate: {}", serde_json::json!({
             "ticket": compiled.ticket.serial,
@@ -4159,10 +4249,8 @@ pub fn install_tier_up<T: crate::embedding::Host>(
             "functions": consolidate_ids.len(),
             "batches": pending.batches.len(),
             "remapped_codes": remapped_codes,
-            "remapped_closures": remapped_closures,
             "copied_tables": copied_tables,
             "superseded_units": superseded_count,
-            "retired_units": retired_now,
             "preseeded_ic_cells": preseeded_ic_cells,
             "wasm": compiled.unit.wasm.len(),
             "text": compiled.module.text().len(),
@@ -8078,6 +8166,21 @@ function isoCall(fn, x) { var result = fn(x, 1); return result; }\nvar t = 0;\nf
         assert_eq!(chunks.len(), 2, "300 functions should consolidate into 2 super-units: {:?}", chunks.iter().map(Vec::len).collect::<Vec<_>>());
         assert_eq!(chunks[0].len() + chunks[1].len(), batches.len());
         assert!(chunks.iter().all(|c| c.len() <= CONSOLIDATE_CHUNK_FUNCTIONS && c.len() >= 100));
+    }
+
+    #[test]
+    fn superseded_code_goes_to_the_last_unit_and_retired_units_wait_for_collections() {
+        let mut waiting = CodeRemap::new();
+        supersede(&mut waiting, [(1, (10, 0, 5)), (2, (11, 1, 6))].into());
+        supersede(&mut waiting, [(10, (20, 5, 7)), (3, (21, 2, 8))].into());
+        assert_eq!(waiting, [(1, (20, 0, 7)), (2, (11, 1, 6)), (3, (21, 2, 8)), (10, (20, 5, 7))].into());
+
+        assert!(recheck_retired(None, (4, 1)));
+        assert!(!recheck_retired(Some((4, 1)), (4, 1)));
+        assert!(!recheck_retired(Some((4, 1)), (3 + RETIRED_RECHECK_MINORS, 1)));
+        assert!(recheck_retired(Some((4, 1)), (4 + RETIRED_RECHECK_MINORS, 1)));
+        assert!(recheck_retired(Some((4, 1)), (4, 2)));
+        assert!(recheck_retired(Some((0, 0)), (0, 0)), "collections are not counted");
     }
 
     #[cfg(feature = "http")]

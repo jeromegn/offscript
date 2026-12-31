@@ -1230,6 +1230,7 @@ fn poll<T: crate::embedding::Host>(
                 // Clear before draining: a concurrent producer can only leave
                 // a harmless spurious true flag, never a lost notification.
                 pool.ready.store(false, Ordering::Release);
+                let before = installed;
                 while pool.outstanding != 0 {
                     let completion = if wait {
                         pool.results.recv().ok()
@@ -1243,7 +1244,7 @@ fn poll<T: crate::embedding::Host>(
                     pool.outstanding -= 1;
                     match result {
                         Ok(compiled) => {
-                            let result = install_tier_up(store, compiled);
+                            let result = install_unsettled(store, compiled);
                             if result.is_err() { workers.install_failed = true; }
                             installed += usize::from(result?);
                         }
@@ -1260,6 +1261,11 @@ fn poll<T: crate::embedding::Host>(
                             }
                         }
                     }
+                }
+                if installed != before {
+                    let settled = settle_installs(&mut store.as_context_mut());
+                    if settled.is_err() { workers.install_failed = true; }
+                    settled?;
                 }
             }
             dispatch_to(store, &mut workers, flush)?;
