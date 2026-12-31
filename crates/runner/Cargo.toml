@@ -23,7 +23,7 @@ outbound = ["dep:tokio", "dep:reqwest", "dep:openssl-probe", "dep:rustls", "dep:
 web-crypto = ["dep:offscript-crypto-host"]
 web-compression = ["dep:flate2", "dep:brotli"]
 node-sqlite = ["dep:libsqlite3-sys"]
-node = ["intl", "dep:tokio-rustls", "dep:bytes", "dep:hyper", "dep:http-body-util", "dep:hyper-util", "outbound", "web-crypto", "web-compression", "node-sqlite"]
+node = ["intl", "dep:tokio-rustls", "dep:bytes", "dep:hyper", "dep:http-body-util", "dep:hyper-util", "dep:memchr", "outbound", "web-crypto", "web-compression", "node-sqlite"]
 http = [
     "intl", "dep:tokio-rustls", "dep:tokio-util", "jemalloc", "outbound", "dep:bytes", "dep:hyper", "dep:http-body-util",
     "dep:hyper-util",
@@ -41,6 +41,7 @@ bytes = { version = "1", optional = true }
 jiff = { version = "=0.2.38", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 libc = "0.2"
 libm = "=0.2.16"
+memchr = { version = "2", optional = true }
 rand = "0.8.5"
 rustix = { version = "1", features = ["fs", "mm", "param", "process", "time"] }
 serde = { version = "1", features = ["derive"] }

@@ -1932,6 +1932,7 @@ dependencies = [
  "libc",
  "libm",
  "libsqlite3-sys",
+ "memchr",
  "offscript-crypto-host",
  "offscript-intl-host",
  "openssl-probe",

@@ -25,7 +25,9 @@ pub(crate) fn http_placements(workers: usize) -> anyhow::Result<Vec<Placement>> 
     };
     if placements.is_empty() { return Ok(placements); }
     // Wasmtime's global compiler pool starts on first use, which could be on a
-    // pinned guest. Start it here, with every allowed CPU.
+    // pinned guest. Start it here, with every allowed CPU. The standalone
+    // runner has no compiler.
+    #[cfg(not(offscript_compact))]
     rayon::current_num_threads();
     Ok(placements)
 }

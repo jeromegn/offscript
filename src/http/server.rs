@@ -43,6 +43,8 @@ use tokio_util::either::Either;
 
 #[cfg(not(offscript_compact))]
 mod node;
+// The standalone runner loads this file by path, which moves its child modules.
+#[path = "server/rare.rs"]
 mod rare;
 
 type Key = (usize, u32);

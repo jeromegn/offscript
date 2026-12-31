@@ -13,6 +13,10 @@ macro_rules! export_key {
 
 mod host;
 pub(crate) use host::{embedding, musl_math, musl_math_tables};
+#[cfg(any(feature = "http", feature = "node"))]
+#[path = "../../../src/affinity.rs"]
+#[allow(dead_code)]
+mod affinity;
 #[cfg(feature = "http")]
 mod http;
 
