@@ -48,7 +48,7 @@ mod node_compat;
 #[path = "../../../src/web_compression.rs"]
 #[allow(dead_code)]
 mod web_compression;
-#[cfg(feature = "node")]
+#[cfg(feature = "web-crypto")]
 #[path = "../../../src/web_crypto_enable.rs"]
 mod web_crypto;
 

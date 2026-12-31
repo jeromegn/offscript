@@ -154,6 +154,9 @@ fn select(runtime: Runtime, node_compat: bool, wasm: &[u8]) -> Option<Companion>
                     let export = export.ok()?;
                     match export.name {
                         "offscript.crypto.host" if node_compat => needs_node = true,
+                        // Any app that might reach `crypto` links it, so the
+                        // HTTP companion supplies the same host as the CLI.
+                        "offscript.crypto.host" if runtime == Runtime::Http => {}
                         "offscript.crypto.host" | "fs-engine:table" => return None,
                         "wasi:cli/run@0.2.1#run" => {
                             run = export.kind == wasmparser::ExternalKind::Func
@@ -325,6 +328,10 @@ mod tests {
         let http = guest(r#"(func (export "offscript.http.dispatch"))"#);
         assert_eq!(select(Runtime::Http, false, &http), Some(Companion::Http));
         assert_eq!(select(Runtime::Http, true, &http), None);
+        let crypto = guest(
+            r#"(func (export "offscript.http.dispatch")) (func (export "offscript.crypto.host"))"#,
+        );
+        assert_eq!(select(Runtime::Http, false, &crypto), Some(Companion::Http));
         assert_eq!(select(Runtime::Script, false, &http), None);
         let intl = guest(r#"(import "offscript:intl" "data_read" (func))"#);
         let extended = cfg!(any(

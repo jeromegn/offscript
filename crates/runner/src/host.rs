@@ -161,6 +161,7 @@ pub(crate) fn initialize_with_deadline(
     ticks: u64,
 ) -> Result<(Store<Host>, Instance)> {
     let (mut store, instance) = instantiate(engine, module, stream_output, ticks)?;
+    crate::web_crypto::enable(&mut store, instance).map_err(|e| wasmtime::format_err!("{e:#}"))?;
     let run = instance.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")?;
     let code = run.call(&mut store, ()).with_context(|| {
         format!(

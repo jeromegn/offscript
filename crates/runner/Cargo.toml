@@ -25,8 +25,8 @@ web-compression = ["dep:flate2", "dep:brotli"]
 node-sqlite = ["dep:libsqlite3-sys"]
 node = ["intl", "dep:tokio-rustls", "dep:bytes", "dep:hyper", "dep:http-body-util", "dep:hyper-util", "dep:memchr", "outbound", "web-crypto", "web-compression", "node-sqlite"]
 http = [
-    "intl", "dep:tokio-rustls", "dep:tokio-util", "jemalloc", "outbound", "dep:bytes", "dep:hyper", "dep:http-body-util",
-    "dep:hyper-util",
+    "intl", "dep:tokio-rustls", "dep:tokio-util", "jemalloc", "outbound", "web-crypto", "dep:bytes", "dep:hyper",
+    "dep:http-body-util", "dep:hyper-util",
 ]
 
 [dependencies]
