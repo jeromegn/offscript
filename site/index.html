@@ -233,19 +233,6 @@ h1 em{display:block;font-style:normal;color:var(--cobalt)}
 .p-back .hd-r{display:none}
 .p-back .label{position:absolute;left:50%;bottom:0;transform:translate(-50%,50%);padding:0 12px;background:var(--canvas);color:var(--ink-2);white-space:nowrap}
 .pipe-note{margin-top:40px}
-.modes-t{width:100%;border-collapse:collapse;text-align:left}
-.modes-t :is(th,td){vertical-align:top;padding:16px 28px 18px 0;border-top:1px solid var(--hair);font-weight:400}
-.modes-t tbody td{font-size:15.5px;color:var(--ink-2)}
-@media (min-width:941px){.modes-t tr>:last-child{padding-right:0}}
-.modes-t thead th{padding-block:0 10px;border-top:0}
-@media (min-width:941px){.modes-t tbody tr:last-child :is(th,td){border-bottom:1px solid var(--hair)}}
-.modes-t tbody th{width:19%;font:600 16px/1.4 var(--sans);color:var(--ink)}
-@media (min-width:941px){.modes-t td:nth-child(2){width:39%}}
-.modes-cmd{display:block;font-size:13px;line-height:1.55;overflow-wrap:anywhere;min-width:0;padding-left:1.6ch;text-indent:-1.6ch;color:var(--ink)}
-.modes-cmd+.modes-cmd{margin-top:4px}
-.modes-cmd::before{content:"$ ";color:var(--ink-3);white-space:pre}
-.modes .note{margin-top:16px;max-width:92ch}
-.modes .note .inl{white-space:normal;overflow-wrap:anywhere}
 
 /* ───────────── 06 Comparison ───────────── */
 .comparison{width:100%;border-collapse:collapse;text-align:left;font-size:15.5px;color:var(--ink-2)}
@@ -300,7 +287,11 @@ h1 em{display:block;font-style:normal;color:var(--cobalt)}
 .duo .grp-h small{display:block;margin-top:2px}
 .ssr .r:not(.hl) .b{background:var(--neutral-1)}
 .ssr .rows{--rg:12px;--vp:80px;--bh:17px}
-#http-ssr .l small,#wasm-engines .l small{display:block;margin:2px 0 0}
+#wasm-engines .l small{display:block;margin:2px 0 0}
+.firsts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 24px;margin:0}
+.firsts dt{font:600 30px/1 var(--display);letter-spacing:-.03em;white-space:nowrap}
+.firsts dt small{font-size:.5em;letter-spacing:-.01em;color:var(--ink-2)}
+.firsts dd{margin:7px 0 0;font-size:13.5px;line-height:1.3;color:var(--ink-2)}
 #executable-size .rows{--lw:200px;--vp:72px;--rg:14px}
 @media (max-width:540px){
   #executable-size .r{grid-template-columns:1fr;gap:4px}
@@ -329,6 +320,9 @@ h1 em{display:block;font-style:normal;color:var(--cobalt)}
 @media (min-width:1041px){
   .duo{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:64px}
   .duo>.grp+.grp{margin-top:0}
+  .firsts{grid-template-columns:repeat(2,max-content);column-gap:44px}
+  .firsts>div{display:flex;align-items:baseline;gap:10px}
+  .firsts dd{margin:0}
   .stack .rows{--lw:140px}
   .chart-f>span{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:64px}
 }
@@ -384,17 +378,13 @@ h1 em{display:block;font-style:normal;color:var(--cobalt)}
   .facts li:nth-child(odd) .fact{padding-left:var(--pad)}
   .facts li:nth-child(even) .fact{padding-right:var(--pad)}
   .spec{grid-template-columns:minmax(0,1fr);gap:26px}
-  .comparison,.comparison tbody,.comparison tr,.modes-t,.modes-t tbody,.modes-t tr{display:block}
-  :is(.comparison,.modes-t) thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .comparison,.comparison tbody,.comparison tr{display:block}
+  .comparison thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
   .comparison tbody tr{border-top:1px solid var(--hair);padding:22px 18px 24px}
   .comparison tbody tr:last-child{border-bottom:1px solid var(--hair)}
   .comparison tbody tr>:is(th,td){display:block;width:auto;padding:0;border:0}
   .comparison tbody td{margin-top:14px}
-  .comparison td::before,.modes-t td::before{content:attr(data-l);display:block;margin-bottom:3px;font:500 11.5px/1.3 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3)}
-  .modes-t tbody tr{border-top:1px solid var(--hair);padding:18px 0 20px}
-  .modes-t tbody tr:last-child{border-bottom:1px solid var(--hair)}
-  .modes-t tbody tr>:is(th,td){display:block;width:auto;padding:0;border:0}
-  .modes-t tbody td{margin-top:12px}
+  .comparison td::before{content:attr(data-l);display:block;margin-bottom:3px;font:500 11.5px/1.3 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3)}
 }
 @media (max-width:850px){
   html{scroll-padding-top:120px}
@@ -528,7 +518,7 @@ h1 em{display:block;font-style:normal;color:var(--cobalt)}
         <li><a class="fact" href="#http-ssr">
           <span class="label">Server-side rendering<i aria-hidden="true">↓</i></span>
           <b class="fig">75,946<small> req/s</small></b>
-          <span class="det">Within <b>2% of Node.js</b>.<span class="x"> First response 81.4&nbsp;ms from a cold start. Precompiled, 5.69×&nbsp;Javy in Wasm engine tests.</span></span>
+          <span class="det">Within <b>2% of Node.js</b>.<span class="x"> First response 81.4&nbsp;ms from a cold start. 4.90×&nbsp;Javy in Wasm engine tests.</span></span>
         </a></li>
         <li><a class="fact" href="#executable-size">
           <span class="label">Standalone executable<i aria-hidden="true">↓</i></span>
@@ -696,7 +686,7 @@ Hello, Offscript!</pre>
     <script src="highlight.js" defer></script>
     <script>
     document.addEventListener('DOMContentLoaded', () => {
-      for (const el of document.querySelectorAll('.cmd, .code .sh, .modes-cmd')) {
+      for (const el of document.querySelectorAll('.cmd, .code .sh')) {
         highlightSource(el, el.textContent, '', 'Shell');
       }
       for (const el of document.querySelectorAll('pre[data-lang="ts"]')) highlightSource(el, el.textContent);
@@ -924,36 +914,6 @@ let (runtime, guest) = units::instantiate(
         </div>
       </figcaption>
     </figure>
-
-    <div class="sub modes" id="bench-modes" role="group" aria-labelledby="modes-title">
-      <div class="sub-head">
-        <h3 id="modes-title">Three ways to start a server</h3>
-        <p>Each mode changes how much work happens before the first request. The benchmark charts use these names.</p>
-      </div>
-      <table class="modes-t">
-        <thead><tr><th scope="col" class="label">Mode</th><th scope="col" class="label">Command</th><th scope="col" class="label">Trade-off</th></tr></thead>
-        <tbody>
-          <tr>
-            <th scope="row">Default tiering</th>
-            <td data-l="Command"><code class="modes-cmd">offscript serve server.ts</code></td>
-            <td data-l="Trade-off">Start serving from bytecode. Workers compile frequently called functions in the background and can reuse the code after a restart.</td>
-          </tr>
-          <tr>
-            <th scope="row">Whole program</th>
-            <td data-l="Command"><code class="modes-cmd">offscript serve server.ts --link whole</code></td>
-            <td data-l="Trade-off">Link the entry file and its static imports into one Wasm module before listening. This takes longer to start but lets the compiler inline calls across files.</td>
-          </tr>
-          <tr>
-            <th scope="row">Precompiled Wasm</th>
-            <td data-l="Command"><code class="modes-cmd">offscript compile --runtime http --wasm server.ts -o server.wasm</code><code class="modes-cmd">offscript serve server.wasm</code></td>
-            <td data-l="Trade-off">Build the linked Wasm module ahead of time. At launch, Offscript still compiles it to native code. Startup timings exclude the separate build.</td>
-          </tr>
-        </tbody>
-      </table>
-      <p class="note">For a standalone executable, <code class="inl">offscript compile --runtime http server.ts -o ./server</code> also builds the native code ahead of time. We used this option for the framework-free tests.
-        <a class="text-link" href="docs/tiering/">Startup and promotion</a>
-      </p>
-    </div>
   </section>
 
   <!-- ═════════ 06 Comparison ═════════ -->
@@ -1005,10 +965,9 @@ let (runtime, guest) = units::instantiate(
     <div class="sec-head">
       <p class="label"><b>07</b><i aria-hidden="true"></i>Benchmarks<i aria-hidden="true"></i>December 2026</p>
       <h2 id="bench-title">Where Offscript leads and where it trails</h2>
-      <p class="lead">Offscript held 100 sandboxes in less memory than Bun, Deno or Node.js workers, and default tiering sent its first response in 81.4 ms. In the server-side rendering test it ran within 2% of Node.js and ahead of Bun, while Deno served 30% more requests. We ran every test on December 31, 2026 with the development build <code class="inl">add7e35ac</code>, newer than v0.1.1. Every server ran as an ordinary user-space process on a Ryzen 9 7950X running Linux x86-64.</p>
+      <p class="lead">Offscript held 100 sandboxes in less memory than Bun, Deno or Node.js workers, and <code class="inl">offscript serve</code> sent its first response in 81.4 ms. In the server-side rendering test it ran within 2% of Node.js and ahead of Bun, while Deno served 30% more requests. We ran every test on December 31, 2026 with the development build <code class="inl">add7e35ac</code>, newer than v0.1.1. Every server ran as an ordinary user-space process on a Ryzen 9 7950X running Linux x86-64.</p>
       <p class="links" style="margin-top:22px">
         <a class="text-link" href="https://github.com/jeromegn/offscript/tree/main/bench" target="_blank" rel="noopener">Reproduce the benchmarks</a>
-        <a class="text-link" href="#bench-modes">What the start modes mean</a>
         <a class="text-link" href="#executable-size">Executable size</a>
         <a class="text-link" href="#wasm-engines">Wasm engines</a>
         <a class="text-link" href="#http-more">Plaintext and JSON charts</a>
@@ -1023,15 +982,14 @@ let (runtime, guest) = units::instantiate(
         <div class="duo">
           <div class="grp">
             <div class="grp">
-              <div class="grp-h"><span>Time to first response <small>Fresh Offscript cache · lower is better</small></span></div>
-              <div class="rows" style="--max:4900">
-                <div class="r hl"><span class="l">Default tiering</span><span class="t"><i class="b os" style="--v:81.4"></i><span class="v">81.4 ms</span></span></div>
-                <div class="r"><span class="l">Precompiled Wasm</span><span class="t"><i class="b" style="--v:2988.1"></i><span class="v">2,988.1 ms</span></span></div>
-                <div class="r"><span class="l">Whole program</span><span class="t"><i class="b" style="--v:4853.7"></i><span class="v">4,853.7 ms</span></span></div>
-              </div>
+              <div class="grp-h"><span>Time to first response <small>From launch · lower is better</small></span></div>
+              <dl class="firsts">
+                <div><dt>81.4<small> ms</small></dt><dd>Empty cache</dd></div>
+                <div><dt>43.7<small> ms</small></dt><dd>Populated cache</dd></div>
+              </dl>
             </div>
             <div class="grp">
-              <div class="grp-h"><span>First 250 ms of traffic <small>Offscript with default tiering · requests per second</small></span></div>
+              <div class="grp-h"><span>First 250 ms of traffic <small>After the first response · requests per second</small></span></div>
               <div class="rows" style="--max:100000">
                 <div class="r hl" data-d="Range 4,518–5,610 req/s"><span class="l">Empty cache</span><span class="t"><i class="b os" style="--v:4679"></i><span class="v">4,679</span></span></div>
                 <div class="r hl" data-d="Range 59,816–70,776 req/s"><span class="l">Populated cache</span><span class="t"><i class="b os" style="--v:69882"></i><span class="v">69,882</span></span></div>
@@ -1043,14 +1001,12 @@ let (runtime, guest) = units::instantiate(
             <div class="rows" style="--max:100000">
               <div class="r" data-d="Range 95,507–101,293 req/s"><span class="l">Deno 2.9</span><span class="t"><i class="b" style="--v:98916"></i><span class="v">98,916</span></span></div>
               <div class="r" data-d="Range 74,476–78,061 req/s"><span class="l">Node.js 26.13</span><span class="t"><i class="b" style="--v:77482"></i><span class="v">77,482</span></span></div>
-              <div class="r hl" data-d="Range 73,556–76,512 req/s"><span class="l">Offscript <small>Default tiering</small></span><span class="t"><i class="b os" style="--v:75946"></i><span class="v">75,946</span></span></div>
-              <div class="r hl" data-d="Range 72,439–76,341 req/s"><span class="l">Offscript <small>Precompiled Wasm</small></span><span class="t"><i class="b os" style="--v:75578"></i><span class="v">75,578</span></span></div>
-              <div class="r hl" data-d="Range 68,116–70,615 req/s"><span class="l">Offscript <small>Whole program</small></span><span class="t"><i class="b os" style="--v:69175"></i><span class="v">69,175</span></span></div>
+              <div class="r hl" data-d="Range 73,556–76,512 req/s"><span class="l">Offscript</span><span class="t"><i class="b os" style="--v:75946"></i><span class="v">75,946</span></span></div>
               <div class="r" data-d="Range 64,932–68,975 req/s"><span class="l">Bun 1.3</span><span class="t"><i class="b" style="--v:66345"></i><span class="v">66,345</span></span></div>
             </div>
           </div>
         </div>
-        <p class="chart-f"><span><span>Default tiering starts from JavaScript and optimizes as requests arrive. We measured the first 250 ms of traffic after the first verified response, then repeated the test with a populated cache.</span>
+        <p class="chart-f"><span><span>Offscript ran <code>offscript serve</code>, which starts in the interpreter and compiles hot functions as requests arrive. We restarted each of three launches to measure a populated cache. Startup figures are medians.</span>
           <span>All servers returned the same HTML. Steady rates are medians of six samples.
             <a class="text-link" href="https://github.com/jeromegn/offscript/blob/main/docs/benchmarks.md#user-space-catalogpage-ssr" target="_blank" rel="noopener">SSR method and results</a>
             · <a class="text-link" href="https://github.com/jeromegn/offscript/blob/main/bench/ssr/README.md#server-side-rendering" target="_blank" rel="noopener">Run SSR</a>
@@ -1149,15 +1105,14 @@ let (runtime, guest) = units::instantiate(
 
       <article class="chart ssr" id="wasm-engines">
         <div class="chart-h">
-          <h3>JavaScript engines in WebAssembly</h3><span class="dir">Five configurations</span>
+          <h3>JavaScript engines in WebAssembly</h3><span class="dir">Four configurations</span>
           <p>Offscript add7e35ac · Javy v9.1.0 · StarlingMonkey via ComponentizeJS v0.25.1</p>
         </div>
         <div class="engine-grid">
           <div class="grp">
             <div class="grp-h"><span>Throughput after warmup <small>Relative to Javy · higher is better</small></span></div>
-            <div class="rows" style="--max:5.7">
-              <div class="r hl"><span class="l">Offscript <small>Precompiled</small></span><span class="t"><i class="b os" style="--v:5.69"></i><span class="v">5.69×</span></span></div>
-              <div class="r hl"><span class="l">Offscript <small>Default tiering</small></span><span class="t"><i class="b os" style="--v:4.90"></i><span class="v">4.90×</span></span></div>
+            <div class="rows" style="--max:5.0">
+              <div class="r hl"><span class="l">Offscript</span><span class="t"><i class="b os" style="--v:4.90"></i><span class="v">4.90×</span></span></div>
               <div class="r"><span class="l">StarlingMonkey <small>NightMonkey AOT</small></span><span class="t"><i class="b" style="--v:1.89"></i><span class="v">1.89×</span></span></div>
               <div class="r"><span class="l">Javy</span><span class="t"><i class="b" style="--v:1.00"></i><span class="v">1.00×</span></span></div>
               <div class="r"><span class="l">StarlingMonkey <small>Default</small></span><span class="t"><i class="b" style="--v:0.76"></i><span class="v">0.76×</span></span></div>
@@ -1167,24 +1122,22 @@ let (runtime, guest) = units::instantiate(
             <div class="grp-h"><span>Process startup <small>Warm file cache · lower is better</small></span></div>
             <div class="rows" style="--max:8.9">
               <div class="r"><span class="l">Javy</span><span class="t"><i class="b" style="--v:4.21"></i><span class="v">4.21 ms</span></span></div>
-              <div class="r hl"><span class="l">Offscript <small>Precompiled</small></span><span class="t"><i class="b os" style="--v:4.24"></i><span class="v">4.24 ms</span></span></div>
               <div class="r"><span class="l">StarlingMonkey <small>Default</small></span><span class="t"><i class="b" style="--v:5.51"></i><span class="v">5.51 ms</span></span></div>
               <div class="r"><span class="l">StarlingMonkey <small>NightMonkey AOT</small></span><span class="t"><i class="b" style="--v:5.89"></i><span class="v">5.89 ms</span></span></div>
-              <div class="r hl"><span class="l">Offscript <small>Default tiering</small></span><span class="t"><i class="b os" style="--v:8.87"></i><span class="v">8.87 ms</span></span></div>
+              <div class="r hl"><span class="l">Offscript</span><span class="t"><i class="b os" style="--v:8.87"></i><span class="v">8.87 ms</span></span></div>
             </div>
           </div>
           <div class="grp">
             <div class="grp-h"><span>Peak process memory <small>Resident memory · lower is better</small></span></div>
             <div class="rows" style="--max:61">
               <div class="r"><span class="l">Javy</span><span class="t"><i class="b" style="--v:23.5"></i><span class="v">23.5 MiB</span></span></div>
-              <div class="r hl"><span class="l">Offscript <small>Precompiled</small></span><span class="t"><i class="b os" style="--v:48.8"></i><span class="v">48.8 MiB</span></span></div>
-              <div class="r hl"><span class="l">Offscript <small>Default tiering</small></span><span class="t"><i class="b os" style="--v:53.5"></i><span class="v">53.5 MiB</span></span></div>
+              <div class="r hl"><span class="l">Offscript</span><span class="t"><i class="b os" style="--v:53.5"></i><span class="v">53.5 MiB</span></span></div>
               <div class="r"><span class="l">StarlingMonkey <small>Default</small></span><span class="t"><i class="b" style="--v:55.3"></i><span class="v">55.3 MiB</span></span></div>
               <div class="r"><span class="l">StarlingMonkey <small>NightMonkey AOT</small></span><span class="t"><i class="b" style="--v:60.7"></i><span class="v">60.7 MiB</span></span></div>
             </div>
           </div>
         </div>
-        <p class="chart-f"><span><span>NightMonkey and <code>offscript compile</code> both compile JavaScript before launch. Default <code>offscript run</code> starts these scripts in the interpreter and compiles hot functions as they run. We used Wasmtime to precompile the Wasm generated by Javy and both StarlingMonkey builds.</span>
+        <p class="chart-f"><span><span>Offscript ran each script with <code>offscript run</code>, which starts in the interpreter and compiles hot functions as they run. NightMonkey compiles JavaScript before launch. We used Wasmtime to precompile the Wasm generated by Javy and both StarlingMonkey builds.</span>
           <span>Throughput and memory cover 13 workloads with matching results. We excluded one numeric test because Javy returned a different BigInt. Startup measures a fresh process printing one line and exiting.
             <a class="text-link" href="https://github.com/jeromegn/offscript/blob/main/docs/benchmarks.md#javascript-engines-in-webassembly" target="_blank" rel="noopener">Results and exclusions</a>
             · <a class="text-link" href="https://github.com/jeromegn/offscript/tree/main/bench/wasm-engines" target="_blank" rel="noopener">Run the comparison</a>

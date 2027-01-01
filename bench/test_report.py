@@ -40,13 +40,20 @@ class ReportTests(unittest.TestCase):
         section = site.split('id="benchmarks"', 1)[1].split('</main>', 1)[0]
         charts = re.findall(r'<article\b[^>]*\bid="([^"]+)"[^>]*>(.*?)</article>', section, re.S)
         tables = {name: summary(path) for name, path in report.SUITES.items()}
-        ssr = tables['ssr']
+        # The charts show default `offscript serve` and `offscript run`. The
+        # report also prints the whole-program and precompiled recordings.
+        ssr = dict(re.findall(r'^SSR (\w+): (.*?)(?=^SSR |\Z)', tables['ssr'], re.M | re.S))
+        self.assertEqual(set(ssr), {'tiered', 'whole', 'precompiled', 'node', 'bun', 'deno'})
+        shown = [ssr[arm] for arm in ('tiered', 'node', 'bun', 'deno')]
+        wasm = re.findall(r'^  (\w+): ([\d.]+)× startup ([\d.]+) ms peak RSS ([\d.]+) MiB', tables['wasm'], re.M)
+        self.assertEqual([arm for arm, *_ in wasm], ['compiled', 'run', 'javy', 'starling', 'nightmonkey'])
         expected = {
-            'http-ssr': re.findall(r'(?:First response|First 250 ms [^:]+|SSR \w+): ([\d.]+)', ssr),
+            'http-ssr': [re.match(r'(\d+) req/s', rows)[1] for rows in shown]
+                        + re.findall(r'First 250 ms [^:]+: (\d+)', ssr['tiered']),
             'http-standalone': re.findall(r'(\d+) req/s', tables['standalone']),
-            'http-hono': re.findall(r'Hono /\w+: (\d+) req/s', ssr),
+            'http-hono': re.findall(r'Hono /\w+: (\d+) req/s', ''.join(shown)),
             'javascript': re.findall(r'([\d.]+)×', tables['zoo'] + tables['fixed']),
-            'wasm-engines': re.findall(r'([\d.]+)(?=×| ms| MiB)', tables['wasm']),
+            'wasm-engines': [value for arm, *values in wasm if arm != 'compiled' for value in values],
             'executable-size': re.findall(r'([\d.]+) MiB', tables['sizes']),
             'sandbox-memory': re.findall(r'→ ([\d.]+) MiB', tables['tenants']),
         }
@@ -54,6 +61,10 @@ class ReportTests(unittest.TestCase):
         for name, article in charts:
             with self.subTest(chart=name):
                 self.assertCountEqual(re.findall(r'--v:([\d.]+)', article), expected[name])
+                # No bar may be longer than its axis.
+                for rows in article.split('class="rows" style="--max:')[1:]:
+                    longest = max(map(float, re.findall(r'--v:([\d.]+)', rows)))
+                    self.assertLessEqual(longest, float(re.match(r'[\d.]+', rows)[0]))
         self.assertIn('17 shared', tables['zoo'])
         self.assertIn('39 shared', tables['fixed'])
 
@@ -81,8 +92,8 @@ class ReportTests(unittest.TestCase):
         self.assertIn(f'{rate["tiered"]:,} req/s Within 2% of Node.js', text)
         self.assertLessEqual(1 - rate['tiered'] / rate['node'], 0.02)
         self.assertIn(f'First response {first} ms from a cold start', text)
-        javy = re.search(r'compiled: ([\d.]+)×', tables['wasm'])[1]
-        self.assertIn(f'Precompiled, {javy}× Javy', text)
+        javy = re.search(r'^  run: ([\d.]+)×', tables['wasm'], re.M)[1]
+        self.assertIn(f'from a cold start. {javy}× Javy in Wasm engine tests.', text)
 
         hello = re.search(r'Executable hello: ([\d.]+) MiB', tables['sizes'])[1]
         self.assertIn(f'{hello} MiB One static binary for a TypeScript greeting', text)
@@ -98,6 +109,40 @@ class ReportTests(unittest.TestCase):
             mib = f'{sizes[key] / 2**20:.1f}'
             expected.append((f'{sizes[key]:,} bytes', label, mib, f'{mib} MiB'))
         self.assertEqual(rows, expected)
+
+    def test_ssr_shows_default_serve_and_peers(self):
+        runs = report.launches(json.loads(report.SUITES['ssr'].read_text())['runs'], 'arm', 'restart')
+        site = (Path(__file__).resolve().parents[1] / 'site/index.html').read_text()
+        chart = site.split('id="http-ssr"', 1)[1].split('</article>', 1)[0]
+        cold, warm = runs['tiered', False], runs['tiered', True]
+        engines = {'tiered': 'Offscript', 'node': 'Node.js 26.13', 'bun': 'Bun 1.3', 'deno': 'Deno 2.9'}
+        steady = {arm: [rate for run in runs[arm, False] for rate in run['rps'][-2:]] for arm in engines}
+        rate = {arm: median(rates) for arm, rates in steady.items()}
+
+        def row(label, rates):
+            middle = median(rates)
+            return (f'Range {min(rates):,.0f}–{max(rates):,.0f} req/s', label, f'{middle:.0f}', f'{middle:,.0f}')
+        # Offscript's first 250 ms, then every server from fastest to slowest.
+        expected = [row('Empty cache', [run['rps'][0] for run in cold]),
+                    row('Populated cache', [run['rps'][0] for run in warm])]
+        expected += [row(engines[arm], steady[arm]) for arm in sorted(engines, key=rate.get, reverse=True)]
+        rows = re.findall(r'data-d="(.*?)"><span class="l">(.*?)</span>.*?--v:([\d.]+).*?class="v">(.*?)</span>', chart)
+        self.assertEqual(rows, expected)
+
+        # First responses are text, not bars. A restart reuses the cache of its first launch.
+        first = [f"{median(run['first_ms'] for run in launches):.1f}" for launches in (cold, warm)]
+        self.assertEqual(re.findall(r'<dt>([\d.]+)<small> ms</small></dt><dd>(.*?)</dd>', chart),
+                         [(first[0], 'Empty cache'), (first[1], 'Populated cache')])
+        self.assertEqual(len(re.findall(r'[\d.]+<small> ms', chart)), 2)
+        self.assertNotRegex(chart, 'Whole program|Precompiled|Default tiering')
+
+        lead = site.split('id="bench-title"', 1)[1].split('</p>', 1)[0]
+        lead = ' '.join(re.sub(r'<[^>]+>', ' ', lead).split())
+        self.assertIn(f'offscript serve sent its first response in {first[0]} ms.', lead)
+        self.assertIn('within 2% of Node.js and ahead of Bun', lead)
+        self.assertLessEqual(1 - rate['tiered'] / rate['node'], 0.02)
+        self.assertGreater(rate['tiered'], rate['bun'])
+        self.assertIn(f"Deno served {rate['deno'] / rate['tiered'] - 1:.0%} more requests", lead)
 
     def test_standalone_rates_latency_and_memory(self):
         site = (Path(__file__).resolve().parents[1] / 'site/index.html').read_text()
@@ -133,22 +178,26 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(len(shared), 13)
         self.assertEqual({k: len(v) for k, v in matched.items()},
                          {'javy': 13, 'starling': 14, 'nightmonkey': 14})
+        # The recording also holds `offscript compile` output. The site shows `offscript run`.
         labels = {
-            'compiled': 'Offscript Precompiled', 'run': 'Offscript Default tiering',
-            'starling': 'StarlingMonkey Default', 'nightmonkey': 'StarlingMonkey NightMonkey AOT',
-            'javy': 'Javy',
+            'run': 'Offscript', 'starling': 'StarlingMonkey Default',
+            'nightmonkey': 'StarlingMonkey NightMonkey AOT', 'javy': 'Javy',
         }
         site = (Path(__file__).resolve().parents[1] / 'site/index.html').read_text()
         article = site.split('id="wasm-engines"', 1)[1].split('</article>', 1)[0]
         groups = article.split('<div class="grp">')[1:]
         self.assertEqual(len(groups), 3)
+        self.assertIn('>Four configurations<', article)
+        self.assertNotIn('offscript compile', article)
         for group, values, unit in zip(groups, (rates, startup, rss), ('×', ' ms', ' MiB')):
             rows = re.findall(r'class="l">(.*?)</span>.*?--v:([\d.]+).*?class="v">(.*?)</span>', group)
-            self.assertEqual(len(rows), len(labels))
-            actual = {re.sub(r'<[^>]+>', '', label): (width, text) for label, width, text in rows}
-            for key, value in values.items():
-                expected = f'{value:.1f}' if unit == ' MiB' else f'{value:.2f}'
-                self.assertEqual(actual[labels[key]], (expected, expected + unit))
+            actual = [(re.sub(r'<[^>]+>', '', label), width, text) for label, width, text in rows]
+            # Each chart lists the best result first.
+            expected = []
+            for key in sorted(labels, key=values.get, reverse=unit == '×'):
+                value = f'{values[key]:.1f}' if unit == ' MiB' else f'{values[key]:.2f}'
+                expected.append((labels[key], value, value + unit))
+            self.assertEqual(actual, expected)
 
     def test_jsonl_and_archived_samples_agree(self):
         with tempfile.TemporaryDirectory() as directory:
