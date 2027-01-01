@@ -192,6 +192,12 @@ Startup fails if the counts differ. Compiler and I/O threads can still use
 every allowed CPU. Leave this off when other busy processes share those CPUs,
 because a pinned worker cannot move away from them.
 
+A standalone executable does this by itself if a container or `taskset` allows
+exactly one CPU per worker, out of more CPUs on the host. Two busy workers could
+otherwise share a CPU for milliseconds while another idled, and the connections
+of both waited. It has no compiler threads that need those CPUs. Set the variable
+to 0 to leave the choice to the scheduler.
+
 ### Request failures
 
 For Node servers, a pending asynchronous request that exceeds `--timeout-ms`

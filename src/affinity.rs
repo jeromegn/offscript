@@ -5,6 +5,10 @@
 //! the others idle, for seconds at a time. Spread them over the caches instead,
 //! and leave the choice among the CPUs of a cache to the scheduler.
 //!
+//! That choice can go wrong too: two busy workers share a CPU for milliseconds
+//! while another idles, and every connection of both waits. If the process was
+//! given exactly one CPU per worker, the standalone runner assigns them.
+//!
 //! A new thread inherits the CPU mask of the thread that creates it. A pinned
 //! guest therefore starts shared or parallel helpers inside [`unpinned`], so
 //! that they keep the CPUs the process was given. If an operator changes the
@@ -17,10 +21,14 @@ pub(crate) use platform::{Placement, unpinned};
 
 /// One placement per worker, or none where the scheduler needs no help.
 /// `OFFSCRIPT_HTTP_AFFINITY=1` gives each worker its own CPU, 0 none.
+///
+/// Only the standalone runner takes [`one_cpu_each`] as a request for the
+/// former. Elsewhere, compiler threads need the same CPUs during warmup.
 pub(crate) fn http_placements(workers: usize) -> anyhow::Result<Vec<Placement>> {
     let placements = match std::env::var("OFFSCRIPT_HTTP_AFFINITY").as_deref() {
         Ok("0") => Vec::new(),
         Ok("1") => platform::placements(workers)?,
+        _ if cfg!(offscript_compact) && platform::restricted_to(workers) => platform::placements(workers)?,
         _ => platform::cache_placements(workers),
     };
     if placements.is_empty() { return Ok(placements); }
@@ -30,6 +38,19 @@ pub(crate) fn http_placements(workers: usize) -> anyhow::Result<Vec<Placement>> 
     #[cfg(not(offscript_compact))]
     rayon::current_num_threads();
     Ok(placements)
+}
+
+/// Whether an operator or container chose `allowed` of the host's `online` CPUs
+/// (a kernel CPU list) so that several workers have exactly one each. A process
+/// that may use the whole host shares it, so the scheduler keeps the choice.
+#[cfg(target_os = "linux")]
+fn one_cpu_each(workers: usize, allowed: usize, online: &str) -> bool {
+    let count = |range: &str| {
+        let (first, last) = range.split_once('-').unwrap_or((range, range));
+        Some((last.parse::<usize>().ok()? + 1).saturating_sub(first.parse().ok()?))
+    };
+    let online: Option<usize> = online.trim().split(',').map(count).sum();
+    workers > 1 && allowed == workers && online.is_some_and(|online| allowed < online)
 }
 
 /// Group `cpus` by the name of their last-level cache.
@@ -124,6 +145,14 @@ mod linux {
         Ok(cpus)
     }
 
+    /// See [`super::one_cpu_each`]. False if the CPUs are not known.
+    pub(super) fn restricted_to(workers: usize) -> bool {
+        // SAFETY: the set is initialized.
+        let Ok(allowed) = current().map(|set| unsafe { libc::CPU_COUNT(&set) } as usize) else { return false };
+        std::fs::read_to_string("/sys/devices/system/cpu/online")
+            .is_ok_and(|online| super::one_cpu_each(workers, allowed, &online))
+    }
+
     /// A cache for each of `workers`, in proportion to its CPUs. Empty if one
     /// cache has a CPU for every worker, or if that is not known.
     pub(super) fn cache_placements(workers: usize) -> Vec<Placement> {
@@ -184,6 +213,8 @@ mod other {
         anyhow::bail!("OFFSCRIPT_HTTP_AFFINITY=1 requires Linux")
     }
 
+    pub(super) fn restricted_to(_: usize) -> bool { false }
+
     pub(super) fn cache_placements(_: usize) -> Vec<Placement> { Vec::new() }
 
     impl Placement {
@@ -238,6 +269,21 @@ pub(crate) mod tests {
         assert!(spread(4, &caches(&[0, 1])).is_empty());
         assert!(spread(4, &[]).is_empty());
         assert!(by_cache(0..2, |_| None).is_none());
+    }
+
+    #[test]
+    fn only_a_restriction_to_one_cpu_per_worker_assigns_them() {
+        assert!(one_cpu_each(4, 4, "0-31\n"));
+        assert!(one_cpu_each(2, 2, "0,2,4-5\n"));
+        // Too few or too many CPUs, a single worker, or the whole host.
+        assert!(!one_cpu_each(4, 3, "0-31"));
+        assert!(!one_cpu_each(4, 8, "0-31"));
+        assert!(!one_cpu_each(1, 1, "0-31"));
+        assert!(!one_cpu_each(4, 4, "0-3"));
+        assert!(!one_cpu_each(4, 4, "0,2,4-5"));
+        // Not a CPU list.
+        assert!(!one_cpu_each(4, 4, ""));
+        assert!(!one_cpu_each(4, 4, "0-x"));
     }
 
     #[test]
