@@ -2,8 +2,10 @@
 
 All benchmarks ran in user space on a Ryzen 9 7950X running Linux x86-64.
 The [December 31, 2026 recordings](../bench/results/add7e35ac/) used Offscript
-`add7e35ac` for every suite. This development build is newer than the
-v0.1.1 release. The CLI was a static musl build with embedded runtimes.
+`add7e35ac`. We repeated [standalone HTTP](#standalone-http) and
+[executable size](#executable-size) on [January 1, 2027](../bench/results/302ec3fc4/)
+with `302ec3fc4`. Both development builds are newer than the
+v0.1.1 release. Each CLI was a static musl build with embedded runtimes.
 
 [Run the benchmarks](../bench/README.md) or recompute these tables from the
 saved samples with `python3 bench/report.py`. [Earlier recordings](../bench/README.md#more-suites)
@@ -65,20 +67,28 @@ before and after each timed run.
 
 | Server | Plaintext req/s | Plaintext p99 | Plaintext peak RSS | JSON req/s | JSON p99 | JSON peak RSS |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Offscript | 421,091 | 0.65 ms | 30.7 MiB | 281,770 | 1.58 ms | 33.9 MiB |
-| Node.js 26.13.0 | 403,287 | 0.75 ms | 396.8 MiB | 307,763 | 1.01 ms | 399.8 MiB |
-| Bun 1.3.13 | 413,594 | 0.97 ms | 91.8 MiB | 340,371 | 3.19 ms | 104.6 MiB |
-| Deno 2.9.8 | 430,802 | 0.66 ms | 75.7 MiB | 220,403 | 1.64 ms | 363.1 MiB |
+| Offscript | 437,087 | 0.63 ms | 26.6 MiB | 299,788 | 0.70 ms | 30.0 MiB |
+| Node.js 26.13.0 | 409,495 | 0.67 ms | 436.2 MiB | 310,600 | 0.97 ms | 422.5 MiB |
+| Bun 1.3.13 | 417,682 | 0.82 ms | 91.4 MiB | 344,274 | 2.95 ms | 104.5 MiB |
+| Deno 2.9.8 | 438,575 | 0.64 ms | 76.6 MiB | 222,404 | 1.75 ms | 362.6 MiB |
 
-Offscript compiled [the handler](../bench/http/app.js) with
+Offscript `302ec3fc4` compiled [the handler](../bench/http/app.js) with
 `offscript compile --runtime http`.
 Bun and Deno ran that handler
 through their Fetch APIs. Node ran an equivalent `node:http` server with
 cluster workers. We launched a fresh server per route, warmed it for
 two seconds and timed five seconds. Peak RSS sums the process high-water
 marks for the server and its children. The four median plaintext rates are
-within 7% of each other. The ranges of the [three rounds](../bench/results/add7e35ac/standalone.json)
-do not overlap on either route.
+within 8% of each other. Of the ranges of the [three rounds](../bench/results/302ec3fc4/standalone.json),
+only those of Offscript and Deno on plaintext overlap.
+
+Offscript's workers each had a CPU of their own. A standalone executable
+[assigns them](http-runtime.md#cpu-placement) when it may use exactly one CPU
+per worker, as it could here. Linux scheduled the workers of the other servers on the
+same four CPUs. The `add7e35ac` build also left Offscript's workers to Linux, which
+sometimes ran two busy ones on the same CPU. On December 31
+[it served](../bench/results/add7e35ac/README.md#standalone-handlers)
+421,091 plaintext and 281,770 JSON requests/s, with a JSON p99 of 1.58 ms.
 
 ## Hono HTTP
 
@@ -114,14 +124,15 @@ x86-64, including native code, runtime and symbols. The two servers use
 | Program | Executable size |
 | --- | ---: |
 | TypeScript greeting | 6.1 MiB |
-| Plaintext and JSON server | 24.8 MiB |
+| Plaintext and JSON server | 19.7 MiB |
 | Hono and Preact catalog | 28.5 MiB |
 | CLI with Node.js APIs | 28.8 MiB |
 
 We ran each executable and checked the scripts’ output and both servers’ responses.
-Both servers include the Web Crypto host, about 5 MiB of their size.
+The catalog may reach `crypto`, so its runtime includes Web Crypto, about 5 MiB of its size.
+The plaintext and JSON server does without. In `add7e35ac` every server included it.
 See [what ships in the executable](standalone-targets.md#what-goes-into-the-executable),
-[exact byte counts](../bench/results/add7e35ac/sizes.json) and
+[exact byte counts](../bench/results/302ec3fc4/sizes.json) and
 [reproduction steps](../bench/ssr/README.md#executable-size).
 
 ## JavaScript performance

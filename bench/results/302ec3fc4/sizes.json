@@ -1,0 +1,10 @@
+{
+  "cli": "offscript 0.1.1 (revision 302ec3fc4290dab778c40e4cd9072ed9ce43021f; x86_64-unknown-linux-musl; TypeScript 7.1.2; Wasmtime 50.0.0; HTTP enabled)",
+  "cli_sha256": "13199143640e3b16230e6a199488172ce2b2fb7bfa0d313e081f5023e7920a99",
+  "executable_bytes": {
+    "hello": 6409946,
+    "http": 20645294,
+    "catalog": 29918002,
+    "node": 30213732
+  }
+}

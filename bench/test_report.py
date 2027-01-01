@@ -79,8 +79,16 @@ class ReportTests(unittest.TestCase):
         text = ' '.join(re.sub(r'<[^>]+>', ' ', band).replace('&nbsp;', ' ').split())
         tables = {name: summary(report.SUITES[name]) for name in ('ssr', 'tenants', 'wasm', 'sizes')}
 
-        passed, missed = (int(re.search(rf'\.meter \.{name}\{{flex:(\d+)', site)[1]) for name in ('ok', 'no'))
-        self.assertIn(f'{passed / (passed + missed):.2%} {passed:,} of {passed + missed:,} test variants', text)
+        standard = json.loads(report.TEST262.read_text())['standard']
+        passed, total = standard['passed'], standard['variants']
+        # Only a complete pass may round to 100%.
+        rate = '100%' if passed == total else f'{min(passed / total, .9999):.2%}'
+        self.assertIn(f'{rate} {passed:,} of {total:,} test variants', text)
+        meter = [int(re.search(rf'\.meter \.{name}\{{flex:(\d+)', site)[1]) for name in ('ok', 'no')]
+        self.assertEqual(meter, [passed, total - passed])
+        proof = site.split('id="ecosystem"', 1)[1].split('</section>', 1)[0]
+        self.assertIn(f'{passed:,} / {total:,} passed', proof)
+        self.assertIn(f'{standard["files"]:,} test files', proof)
 
         rss = {engine: (round(float(total)), per) for engine, total, per in re.findall(
             r'Event processing (\w+): RSS [\d.]+ → ([\d.]+) MiB.*? ([\d.]+) MiB per additional', tables['tenants'])}
@@ -162,7 +170,17 @@ class ReportTests(unittest.TestCase):
                 rss = median(r['peak_rss_mib'] for r in records)
                 expected.append((f'p99 {p99:.2f} ms · {rss:.1f} MiB peak RSS',
                                  label, f'{rate:.0f}', f'{rate:,.0f}'))
-            self.assertCountEqual(rows, expected)
+            # Fastest first.
+            expected.sort(key=lambda row: int(row[2]), reverse=True)
+            self.assertEqual(rows, expected)
+            if route == '/fixed':
+                slowest, fastest = int(expected[-1][2]), int(expected[0][2])
+                close = re.search(r'The four plaintext rates are within (\d+)% of each other', chart)[1]
+                self.assertLessEqual(fastest / slowest - 1, int(close) / 100)
+        # The text names the build of these suites and of the others.
+        lead = site.split('id="bench-title"', 1)[1].split('</p>', 1)[0]
+        for recording in (report.RECORDED, report.STANDALONE):
+            self.assertIn(f'>{recording.name}</code>', lead)
 
     def test_incomplete_standalone_results_are_rejected(self):
         rows = json.loads(report.SUITES['standalone'].read_text())

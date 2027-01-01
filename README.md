@@ -403,15 +403,19 @@ the JavaScript backend as runtime-guarded hints.
 
 ### Test262
 
-| Selection | Files | Passing variants | Pass rate |
-| --- | ---: | ---: | ---: |
-| **Standard ECMAScript** (`core` + `annexB`) | 47,792 | **91,652 / 91,698** | **99.95%** |
-| All six scopes (+ `intl402`, `staging`, `harness`, `proposals`) | 53,616 | 98,174 / 102,994 | 95.32% |
+| Selection | Date | Files | Passing variants | Pass rate |
+| --- | --- | ---: | ---: | ---: |
+| **Standard ECMAScript** (`core` + `annexB`) | January 1, 2027 | 47,792 | **91,698 / 91,698** | **100%** |
+| All six scopes (+ `intl402`, `staging`, `harness`, `proposals`) | December 20, 2026 | 53,616 | 98,174 / 102,994 | 95.32% |
 
-The [December 20, 2026 run](tests/test262-progress/7363183e100857c4fe1881ad9a0bcc86e2b4470b1fad8ddda68d4b57b825dc28.json) used the optimized
-GNU/Linux x86-64 test binary built from `44f0dd5a3` and the structured adapter. The
-[scope breakdown and list of standard variants that did not pass](bench/results/44f0dd5a3/test262.json)
-include unsupported tests and timeouts in the totals. No variant trapped in this run.
+Both runs used the same Test262 revision, the structured adapter and an optimized
+GNU/Linux x86-64 test binary. The [standard run](bench/results/32316a823/test262.json)
+tested the source of `32316a823`. The standard set includes Temporal, except for its
+Intl tests. It does not cover Node.js or web APIs.
+
+The [run with all six scopes](bench/results/44f0dd5a3/test262.json) used
+`44f0dd5a3`, when 46 standard variants still failed. We have not repeated it since.
+Unsupported tests and timeouts count as failures.
 
 ### Benchmarks
 

@@ -65,13 +65,15 @@ python3 bench/report.py target/standalone.jsonl
 Offscript compiles [the handler](../http/app.js) to a native
 executable with `compile --runtime http`. Bun and Deno use the same
 handler. [Node](../../scripts/bench-http-node-compare.py) uses `node:http`.
-This run needs no npm packages.
+This run needs no npm packages. With four workers on four CPUs, the
+executable [gives each worker its own](../../docs/http-runtime.md#cpu-placement).
+Set `OFFSCRIPT_HTTP_AFFINITY=0` to leave them to the scheduler.
 
 `GET /fixed` returns 13 bytes. `POST /json` parses 1,024 bytes and increments
 a count. Each route gets a fresh server, two seconds of warmup and five
 seconds of measurement. Report the median of three launches for each
 metric. Peak RSS sums Linux `VmHWM` across the server and its live children.
-[Recorded samples](../results/add7e35ac/standalone.json)
+[Recorded samples](../results/302ec3fc4/standalone.json)
 
 ## Executable size
 
@@ -93,7 +95,7 @@ and prints its filename with `node:path`. It runs `offscript compile`
 with `--runtime http` for the servers and `--node` for the tool. It checks
 the ELF symbol table, both scripts’ output and both servers’ HTTP responses.
 
-The [recording](../results/add7e35ac/sizes.json) stores the length of each
+The [recording](../results/302ec3fc4/sizes.json) stores the length of each
 executable in bytes, including the runtime and the application. Divide by
 1,048,576 for MiB.
 

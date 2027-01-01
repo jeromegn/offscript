@@ -1,0 +1,51 @@
+{
+  "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+  "recorded": "2027-01-01",
+  "source_revision": "32316a823f45b27ba0e665cc22050857fbcd17c7",
+  "note": "Ran on commit 3fb2dd3f1fd32266e217804e044acbc7dc902dca, which has the same engine source. The two differ only in site and benchmark report files. Three path shards cover the standard set once.",
+  "binary_sha256": "525b83ba9eb1c331f6f5279a20fa1d670ae257bdd73568c87591406f2561a9f0",
+  "shards": [
+    {
+      "report_sha256": "92fc83c2ba867af931a06b5ba6c24beb8dcd0775f64b687149c0c6d5b8d4df89",
+      "results_sha256": "dbcf1323c7095b008186b96780834ae5f8854e138960d5a32e6d8888294868d9",
+      "variants": 30566
+    },
+    {
+      "report_sha256": "0d68d69166bc4fb0da34dfde96c5825e21a27bf1eb6546aa5b86d97ea53b166b",
+      "results_sha256": "c151d811f7306878163309fd9d91a919f2fc5a764a242a376489fc9678e49bd7",
+      "variants": 30566
+    },
+    {
+      "report_sha256": "8c0c15cc22bfe1dec0e24c457e6e0650629599f93f1d2ccddee508ff0a1ae747",
+      "results_sha256": "2f56cbd4e38b3741df7203bfe6fff57440fa63162d7fa207b63b43cfb43faf24",
+      "variants": 30566
+    }
+  ],
+  "standard": {
+    "files": 47792,
+    "variants": 91698,
+    "passed": 91698,
+    "statuses": {
+      "pass": 91698
+    }
+  },
+  "by_scope": {
+    "annexB": {
+      "files": 1060,
+      "variants": 1325,
+      "passed": 1325,
+      "statuses": {
+        "pass": 1325
+      }
+    },
+    "core": {
+      "files": 46732,
+      "variants": 90373,
+      "passed": 90373,
+      "statuses": {
+        "pass": 90373
+      }
+    }
+  },
+  "standard_nonpasses": {}
+}

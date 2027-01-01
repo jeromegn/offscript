@@ -6,13 +6,16 @@ from collections import defaultdict
 from pathlib import Path
 from statistics import geometric_mean, mean, median
 
-# One revision measured every suite on the site. Pass older recordings by path.
+# One revision measured every suite on the site but the standalone ones, which
+# a later build repeated. Pass older recordings by path.
 RECORDED = Path(__file__).resolve().parent / 'results' / 'add7e35ac'
+STANDALONE = RECORDED.parent / '302ec3fc4'
+TEST262 = RECORDED.parent / '32316a823' / 'test262.json'
 WASM_ENGINES = RECORDED / 'wasm-engines.json'
 TYPE_HINTS = RECORDED / 'type-hints.json'
 SUITES = {name: RECORDED / f'{name}.json' for name in (
-    'ssr', 'zoo', 'fixed', 'tenants', 'cached', 'startup', 'standalone', 'sizes')}
-SUITES.update(wasm=WASM_ENGINES)
+    'ssr', 'zoo', 'fixed', 'tenants', 'cached', 'startup')}
+SUITES.update(standalone=STANDALONE / 'standalone.json', sizes=STANDALONE / 'sizes.json', wasm=WASM_ENGINES)
 
 
 def launches(rows, *fields):
@@ -231,9 +234,16 @@ def report(path):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('files', type=Path, nargs='*', help='runner JSON or JSONL (default: published samples)')
+    parser.add_argument('files', type=Path, nargs='*', help='runner JSON or JSONL, or a directory of recordings (default: published samples)')
     args = parser.parse_args()
+    paths = []
     for path in args.files or SUITES.values():
+        if path.is_dir():
+            found = [path / suite.name for suite in SUITES.values() if (path / suite.name).is_file()]
+            paths += found or parser.error(f'{path}: no recordings')
+        else:
+            paths.append(path)
+    for path in paths:
         try:
             report(path)
         except (ValueError, KeyError, TypeError, IndexError, OSError, ZeroDivisionError) as error:

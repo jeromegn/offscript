@@ -1,8 +1,9 @@
 # Reproduce the Offscript benchmarks
 
 The [site charts](https://offscript.run/#benchmarks) use the
-[December 31, 2026 samples](results/add7e35ac/). One build of Offscript ran
-every suite. To check the numbers without installing any runtimes, run
+[December 31, 2026 samples](results/add7e35ac/). A build from
+[January 1, 2027](results/302ec3fc4/) repeated standalone HTTP and executable
+size. To check the numbers without installing any runtimes, run
 this from the repository root with Python 3.11 or newer.
 
 ```sh
@@ -10,7 +11,7 @@ python3 bench/report.py
 ```
 
 [The report](report.py) computes medians and speed ratios from the samples.
-Pass it a runner’s JSON or JSONL file to summarize a new run. Keep new
+Pass it a runner’s JSON or JSONL file, or a directory of them, to summarize another run. Keep new
 results under `target/` so the reference data stays intact.
 Run `python3 bench/test_report.py` to compare the chart values and the
 results at the top of the homepage with the recorded samples. It also
@@ -21,8 +22,8 @@ checks how the report handles invalid results.
 | Instructions | Measurement | Published samples |
 | --- | --- | --- |
 | [Server-side rendering](ssr/README.md#server-side-rendering) | First response, first 250 ms and sustained throughput | [SSR](results/add7e35ac/ssr.json) |
-| [Standalone HTTP](ssr/README.md#standalone-http) | Plaintext and JSON throughput, p99 and peak RSS | [Standalone](results/add7e35ac/standalone.json) |
-| [Executable size](ssr/README.md#executable-size) | Complete TypeScript, Node.js API, HTTP and SSR executables | [File lengths](results/add7e35ac/sizes.json) |
+| [Standalone HTTP](ssr/README.md#standalone-http) | Plaintext and JSON throughput, p99 and peak RSS | [Standalone](results/302ec3fc4/standalone.json) |
+| [Executable size](ssr/README.md#executable-size) | Complete TypeScript, Node.js API, HTTP and SSR executables | [File lengths](results/302ec3fc4/sizes.json) |
 | [Hono HTTP](ssr/README.md#hono-http) | The same routes with routing, middleware and validation | [Hono in SSR launches](results/add7e35ac/ssr.json) |
 | [Zoo / Octane](javascript.md#zoo-and-octane) | 15 programs, 17 scores, empty script cache | [Zoo](results/add7e35ac/zoo.json) |
 | [Fixed work](javascript.md#fixed-work) | 52 workloads, 39 shared results across five engines | [Scoreboard](results/add7e35ac/fixed.json) |
@@ -45,12 +46,14 @@ unset OFFSCRIPT_TEST262_CACHE_DIR RAYON_NUM_THREADS OFFSCRIPT_JS_THREADS
 ```
 
 To match the published builds, follow the [Linux build recipe](build.md).
-We used a static musl CLI of Offscript `add7e35ac` with embedded runtimes
-on a Ryzen 9 7950X. The standalone, executable size and Wasm engine tests
+We used static musl CLIs with embedded runtimes on a Ryzen 9 7950X:
+Offscript `302ec3fc4` for standalone HTTP and executable size, and
+`add7e35ac` for the other suites. The standalone, executable size and Wasm engine tests
 also use its [packaged runtime files](build.md#standalone-runtimes).
 The HTTP and memory comparisons used Node.js 26.13.0,
 Bun 1.3.13 and Deno 2.9.8 on `PATH`. The JavaScript suites pin their own
-engines. See [versions and hashes](results/add7e35ac/README.md).
+engines. See the versions and hashes for [`add7e35ac`](results/add7e35ac/README.md)
+and [`302ec3fc4`](results/302ec3fc4/README.md).
 
 Use an idle host. Check physical cores with `lscpu -e=CPU,CORE,SOCKET`
 and the allowed CPUs with `taskset -pc $$`. Run one suite at a time.

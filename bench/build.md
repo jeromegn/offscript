@@ -43,7 +43,7 @@ export CFLAGS_x86_64_unknown_linux_musl="-isystem$headers"
 
 ## Standalone runtimes
 
-For the [standalone measurements](results/add7e35ac/README.md#standalone-handlers), build the
+For the [standalone measurements](results/302ec3fc4/README.md), build the
 compiler-free runtimes separately and place them next to the CLI. Use
 GNU binutils to compress debug data while keeping the symbol tables.
 Omit `http-crypto` or `node` from the loop for revisions whose
@@ -69,6 +69,7 @@ Build a bootstrap executable, then use it to embed the baseline script and
 HTTP runtimes. Use the same target for both builds.
 
 ```bash
+export OFFSCRIPT_BUILD_REVISION="$(git rev-parse HEAD)"
 scripts/agent-cargo.sh build --target "$target" --features http --bin offscript
 export CLI="$PWD/target/$target/test262/offscript"
 cp "$CLI" target/bench-bootstrap
@@ -83,11 +84,14 @@ sha256sum "$CLI"
 
 ## Matching the recorded revision
 
-The published samples used [`add7e35ac`](https://github.com/jeromegn/offscript/commit/add7e35ac).
+The published standalone HTTP and executable size samples used
+[`302ec3fc4`](https://github.com/jeromegn/offscript/commit/302ec3fc4), and the
+others [`add7e35ac`](https://github.com/jeromegn/offscript/commit/add7e35ac).
 Build the CLI, runners, load generator and memory host in a checkout of
 that revision, which includes the benchmark drivers. Leave `CLI` pointing
 at its absolute path if you run the drivers from another checkout. Compare
-the [recorded hashes](results/add7e35ac/README.md).
+the recorded hashes of [`302ec3fc4`](results/302ec3fc4/README.md) or
+[`add7e35ac`](results/add7e35ac/README.md).
 
 For the [December 20 samples](results/a67390f01/), build [`a67390f01`](https://github.com/jeromegn/offscript/commit/a67390f01)
 instead. Its drivers and memory probe were checked in *after* that
