@@ -2,7 +2,7 @@
 //! separate from reporting unsupported native lowering.
 #[path = "syntax_support/oxc.rs"]
 mod oxc;
-pub(crate) use oxc::{check as check_oxc, check_module as check_module_oxc, uses_async_iteration as uses_async_iteration_oxc};
+pub(crate) use oxc::{check as check_oxc, check_module as check_module_oxc, may_tag_templates, uses_async_iteration as uses_async_iteration_oxc};
 
 #[cfg(test)]
 mod tests {

@@ -27,6 +27,8 @@ pub(crate) struct Script<'a> {
     pub web_features: u64,
     identity: Option<(u64, u32)>,
     pub tiered_eval: Option<Vec<crate::tier0::EvalBody>>,
+    /// Eval code that names its caller's private elements.
+    pub caller_private: bool,
 }
 
 impl<'a> Script<'a> {
@@ -69,12 +71,14 @@ impl<'a> Script<'a> {
     fn prepare_eval_mode(arena: &'a oxc_allocator::Allocator, source: &'a str, context: crate::early_errors::Context<'_>, tiered: bool, track: bool) -> Result<Option<Self>> {
         // Check without caller-private names first: string/comment tokens and
         // classes declaring their own names do not require a caller environment.
-        // Only a failed cold parse needs to materialize the validation grant.
+        // Code that does is lowered whole: interpreted bodies resolve private
+        // names in their own classes only.
         let script = match Self::prepare_context(arena, source, track, None,
             crate::early_errors::Context { private_names: &[], ..context }, tiered) {
             Err(_) if !context.private_names.is_empty() && source.as_bytes().contains(&b'#') => {
-                crate::early_errors::validate(source, false, context).map_err(Syntax)?;
-                anyhow::bail!("oxc eval needs its caller's private environment");
+                let mut script = Self::prepare_context(arena, source, track, None, context, false)?;
+                if let Some(script) = &mut script { script.caller_private = true; }
+                script
             }
             result => result?,
         };
@@ -127,7 +131,7 @@ impl<'a> Script<'a> {
             crate::tier0::eval_bodies(&parsed.program, checked.semantic.scoping(), &catalog)
                 .or_else(|| crate::tier0::eval_tree_bodies(&parsed.program, checked.semantic.scoping(), &catalog))
         } else { None };
-        Ok(Some(Self { program: parsed.program, catalog, source, static_names, retain_source: true, features, web_features, identity: None, tiered_eval }))
+        Ok(Some(Self { program: parsed.program, catalog, source, static_names, retain_source: true, features, web_features, identity: None, tiered_eval, caller_private: false }))
     }
 
     /// Probes introduce references that may capture an existing local binding.

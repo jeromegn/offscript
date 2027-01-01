@@ -33,10 +33,8 @@ if (typeof indirect === 'function') {
     #known;
     method() {
       syntax(function () { eval('this.#missing'); });
-      // Private eval execution still needs its caller's private environment.
-      // Valid syntax must reach that lowering limitation as TypeError.
-      try { eval('this.#known'); throw new Error('missing unsupported error'); }
-      catch (error) { check(error.name, 'TypeError'); }
+      // A declared name resolves in the caller's private environment.
+      check(eval('this.#known'), undefined);
     }
   }
   new Private().method();

@@ -897,6 +897,17 @@ macro_rules! target {
 fn assignment_target<'a, 'b>(target: &'b AssignmentTarget<'a>) -> Option<Target<'a, 'b>> {
     target!(target, AssignmentTarget)
 }
+/// The name an assignment to `target` gives an anonymous function
+/// (NamedEvaluation): the target must be a bare identifier reference.
+/// oxc drops the parentheses of `(x) = function () {}`, whose
+/// IsIdentifierRef is false, but the enclosing assignment or default, which
+/// starts at `start`, still begins at the parenthesis.
+pub fn inferred_target_name<'b>(target: &'b AssignmentTarget<'_>, start: u32) -> Option<&'b str> {
+    match target {
+        AssignmentTarget::AssignmentTargetIdentifier(id) if id.span.start == start => Some(id.name.as_str()),
+        _ => None,
+    }
+}
 fn call_supported(call: &CallExpression<'_>) -> bool {
     !call.optional
         && (matches!(call.callee, Expression::Super(_)) || expression(&call.callee))
@@ -1392,12 +1403,16 @@ impl WasmTranslator {
         }
     }
 
-    /// Carry the caller's validation grant through nested eval. Direct accesses
-    /// still require runtime private environments and are rejected by the host.
-    pub fn inherit_eval_private_names<'s>(&mut self, names: impl Iterator<Item = &'s str>) {
-        let private: Vec<_> = names.enumerate().map(|(slot, name)|
-            (self.interner.get_or_intern(name), slot as i32, 0, 0)).collect();
-        if !private.is_empty() { self.private_name_environments.push(private); }
+    /// The private environments of a direct eval's caller (`private_frames`),
+    /// for its own accesses and for the evals nested in it. The code runs
+    /// inside the caller's scope chain, where the environments themselves are.
+    pub fn inherit_eval_private_names(&mut self, names: &str) {
+        let first = self.private_name_environments.len();
+        for names in crate::private_frames(names) {
+            let private = names.enumerate().map(|(slot, name)|
+                (self.interner.get_or_intern(name), slot as i32, 0, 0)).collect();
+            self.private_name_environments.insert(first, private);
+        }
     }
 
     /// Lower a checked classic script directly into the existing initializer.
@@ -5064,12 +5079,13 @@ impl WasmTranslator {
     pub(crate) fn oxc_island_assignment(&mut self, e: &AssignmentExpression<'_>, rhs: impl FnOnce(&mut Self, Option<&str>) -> InstructionsList) -> Option<InstructionsList> {
         if !e.operator.is_assign() { return None; }
         let target = assignment_target(&e.left)?;
-        let inferred = match target {
-            Target::Identifier(name) => Some(name),
-            Target::Named(object, _) if simple_island_expression(object) => None,
-            Target::Computed(object, key) if simple_island_expression(object) && simple_island_expression(key) => None,
+        match target {
+            Target::Identifier(_) => {}
+            Target::Named(object, _) if simple_island_expression(object) => {}
+            Target::Computed(object, key) if simple_island_expression(object) && simple_island_expression(key) => {}
             _ => return None,
-        };
+        }
+        let inferred = inferred_target_name(&e.left, e.span.start);
         let value = self.current_function().add_local("$assigned_class", WasmType::Anyref);
         let (mut code, _, write) = self.oxc_reference(target, &value, false);
         code.extend(rhs(self, inferred));
@@ -6733,9 +6749,17 @@ impl WasmTranslator {
             let args = self.current_function().add_local("$eval_arguments", WasmType::ref_null("$JSArgs"));
             c.extend(self.oxc_arguments(&e.arguments));
             c.push(W::local_set(&args));
-            c.extend(self.finish_direct_eval(&callee, &args, (self.with_depth > 0).then_some(call_this)));
-            c.extend([W::ref_null_any(), W::local_set(&callee), W::ref_null(WasmType::ref_null("$JSArgs")), W::local_set(&args)]);
-            if tail.is_some() { c.push(W::r#return()); }
+            let mut eval = self.finish_direct_eval(&callee, &args, (self.with_depth > 0).then(|| call_this.clone()));
+            eval.extend([W::ref_null_any(), W::local_set(&callee), W::ref_null(WasmType::ref_null("$JSArgs")), W::local_set(&args)]);
+            if let Some(target) = tail {
+                // The running function is never %eval%: its own call through
+                // the name `eval` transfers like any other.
+                let mut same = vec![W::local_get("$parentScope"), call_this];
+                same.extend(Self::oxc_take_arguments(&args));
+                same.extend([W::ref_null_any(), W::ReturnCall(format!("${target}").into())]);
+                eval.push(W::r#return());
+                c.extend([W::local_get(&callee), W::call("$fs_is_current_function"), W::r#if(same, Some(eval))]);
+            } else { c.extend(eval); }
             return c;
         }
         if e.arguments.iter().any(|a| matches!(a, Argument::SpreadElement(_))) {
@@ -7642,10 +7666,7 @@ impl WasmTranslator {
                             "$is_null_or_undefined"
                         } else { "$cast_ref_to_i32_bool" })]);
                     if e.operator == A::LogicalOr { c.push(W::I32Eqz); }
-                    let inferred = match assignment_target(&e.left).unwrap() {
-                        Target::Identifier(name) => Some(name),
-                        _ => None,
-                    };
+                    let inferred = inferred_target_name(&e.left, e.span.start);
                     let mut rhs = self.oxc_named_expression(&e.right, inferred);
                     rhs.push(W::local_set(&value));
                     rhs.extend(write);
@@ -7665,14 +7686,7 @@ impl WasmTranslator {
                     }
                     None
                 };
-                let inferred = if e.operator.is_assign() {
-                    match assignment_target(&e.left).unwrap() {
-                        Target::Identifier(name) => Some(name),
-                        _ => None,
-                    }
-                } else {
-                    None
-                };
+                let inferred = inferred_target_name(&e.left, e.span.start).filter(|_| e.operator.is_assign());
                 c.extend(self.oxc_named_expression(&e.right, inferred));
                 if let Some(previous) = previous {
                     c.extend([

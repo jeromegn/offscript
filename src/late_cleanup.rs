@@ -281,8 +281,10 @@ fn scalar_call_entry(arity: i32, split: bool, wasm: bool) -> WatFunction {
 }
 
 /// The scalar call entries, for a module with the scalar call ABI. A unit
-/// defines the runtime's identical ones, which it then imports instead.
-fn install_scalar_call_entries(module: &mut WatModule) -> (bool, bool) {
+/// defines the runtime's identical ones, which it then imports instead:
+/// `dispatch` says whether the runtime's entries dispatch themselves. A
+/// unit's view of the runtime does not show that (its scalar stub is frozen).
+fn install_scalar_call_entries(module: &mut WatModule, dispatch: bool) -> (bool, bool) {
     let Some(call) = module.get_function("fs_call_scalar") else {
         return (false, false);
     };
@@ -303,11 +305,6 @@ fn install_scalar_call_entries(module: &mut WatModule) -> (bool, bool) {
     let split = module.get_function(crate::numeric_returns::CALL.trim_start_matches('$'))
         .is_some_and(|call| call.params.iter().map(|(_, ty)| ty).eq(expected.iter())
             && call.results == [WasmType::F64, WasmType::Anyref]);
-    // Units see a frozen scalar stub without the runtime's dispatch tables.
-    // They must regenerate the identical body for the manifest hash before
-    // importing it. Only a standalone intermediate stub needs forwarding.
-    let dispatch = module.is_frozen("fs_call_scalar")
-        || module.globals.contains_key("$fs_call_scalar_flip_ref");
     for split_entry in [false, true] {
         if split_entry && !split { continue; }
         for arity in SCALAR_ARITIES {
@@ -2142,15 +2139,17 @@ pub(crate) fn run_unit(
     chars: &crate::constant_strings::Delimiters,
     linked_tags: bool,
     array_code: Option<i32>,
+    scalar_dispatch: bool,
 ) -> Result<Stats> {
-    cleanup(module, None, chars, linked_tags, array_code)
+    cleanup(module, None, chars, linked_tags, array_code, scalar_dispatch)
 }
 
 pub(crate) fn run_with_program(
     module: &mut WatModule,
     program: Option<&std::collections::BTreeSet<String>>,
 ) -> Result<Stats> {
-    cleanup(module, program, &crate::constant_strings::Delimiters::new(), false, None)
+    let scalar_dispatch = module.globals.contains_key(crate::call_arguments::FLIP);
+    cleanup(module, program, &crate::constant_strings::Delimiters::new(), false, None, scalar_dispatch)
 }
 
 fn cleanup(
@@ -2159,6 +2158,7 @@ fn cleanup(
     chars: &crate::constant_strings::Delimiters,
     linked_tags: bool,
     linked_array_code: Option<i32>,
+    scalar_dispatch: bool,
 ) -> Result<Stats> {
     let mut stats = Stats::default();
     crate::construction::outline_constructor_guard(module);
@@ -2190,7 +2190,7 @@ fn cleanup(
                 })
         })
         .collect();
-    let scalar_entries = install_scalar_call_entries(module);
+    let scalar_entries = install_scalar_call_entries(module, scalar_dispatch);
     let function_at = install_function_at(module);
     // Moved out while the functions are borrowed mutably; nothing below
     // changes a global or a type.

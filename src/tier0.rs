@@ -428,6 +428,9 @@ impl RegisterInputs {
 
 const SIMPLE_RETURN: u32 = 1 << 14;
 const DEFAULT_NUMBER_RETURN: u32 = 1 << 15;
+/// Flag of a direct eval whose value a strict function returns. Only the
+/// interpreter reads it; the eval itself gets the flags below it.
+const EVAL_TAIL: u16 = 1 << 10;
 pub(crate) const PARAM_FEEDBACK_OPEN: u32 = 1 << 17;
 pub(crate) const HAS_PARAM_FEEDBACK: u32 = 1 << 18;
 pub(crate) const PARAM_FEEDBACK_SECOND: u32 = 1 << 19;
@@ -583,7 +586,8 @@ enum Target<'a> {
     Identifier(&'a IdentifierReference<'a>, Option<&'a Expression<'a>>),
 }
 enum PatternKey<'a> { Name(&'a str), Expression(&'a PropertyKey<'a>) }
-struct Prepared<'a> { target: Target<'a>, default: Option<&'a Expression<'a>>, reference: Option<Reference<'a>> }
+/// `default` has the name it gives an anonymous function.
+struct Prepared<'a> { target: Target<'a>, default: Option<(&'a Expression<'a>, Option<&'a str>)>, reference: Option<Reference<'a>> }
 
 #[derive(Clone)]
 enum CleanupKind<'a> { Handler, Finally(&'a BlockStatement<'a>), Iterator(u16), AsyncIterator(u16), PatternIterator(u16, u16), Resources(u16, bool) }
@@ -624,6 +628,8 @@ struct Emitter<'a, 's> {
     private_name: Option<&'a str>,
     failure: Option<&'static str>,
     last_call: Option<usize>,
+    /// Where the flags of a direct eval are, while it is the last instruction.
+    last_eval: Option<usize>,
     dynamic_bindings: bool,
     completion_register: Option<u16>,
     actual_register: Option<u16>,
@@ -693,6 +699,7 @@ impl<'a> Emitter<'a, '_> {
 
     fn op(&mut self, op: Op) {
         self.last_call = None;
+        self.last_eval = None;
         let op = if self.with_bindings { object_env::opcode(op) } else { op };
         let op = if self.body.constructor == 2 {
             match op { Op::This => Op::DerivedThis, Op::SuperBase => Op::DerivedSuperBase, Op::Return => Op::DerivedReturn, _ => op }
@@ -1533,10 +1540,17 @@ impl<'a> Emitter<'a, '_> {
         let mut default = None;
         loop {
             match target {
-                Target::Binding(BindingPattern::AssignmentPattern(p), flags) => { default = Some(&p.right); target = Target::Binding(&p.left, flags); }
-                Target::MaybeDefault(AssignmentTargetMaybeDefault::AssignmentTargetWithDefault(p)) => { default = Some(&p.init); target = Target::Assignment(&p.binding); }
+                Target::Binding(BindingPattern::AssignmentPattern(p), flags) => {
+                    let name = match &p.left { BindingPattern::BindingIdentifier(id) => Some(id.name.as_str()), _ => None };
+                    default = Some((&p.right, name));
+                    target = Target::Binding(&p.left, flags);
+                }
+                Target::MaybeDefault(AssignmentTargetMaybeDefault::AssignmentTargetWithDefault(p)) => {
+                    default = Some((&p.init, jawsm::oxc::inferred_target_name(&p.binding, p.span.start)));
+                    target = Target::Assignment(&p.binding);
+                }
                 Target::MaybeDefault(p) => target = Target::Assignment(p.as_assignment_target()?),
-                Target::Identifier(_, init) => { default = init; break; }
+                Target::Identifier(id, init) => { default = init.map(|init| (init, Some(id.name.as_str()))); break; }
                 _ => break,
             }
         }
@@ -1554,14 +1568,8 @@ impl<'a> Emitter<'a, '_> {
     }
     fn apply_target(&mut self, prepared: Prepared<'a>) -> Option<()> {
         let Prepared { target, default, reference } = prepared;
-        if let Some(default) = default {
+        if let Some((default, name)) = default {
             let defined = self.jump(Op::JumpDefined);
-            let name = match target {
-                Target::Binding(BindingPattern::BindingIdentifier(id), _) => Some(id.name.as_str()),
-                Target::Assignment(AssignmentTarget::AssignmentTargetIdentifier(id)) => Some(id.name.as_str()),
-                Target::Identifier(id, _) => Some(id.name.as_str()),
-                _ => None,
-            };
             if let Some(name) = name { self.named_expr(default, name)?; }
             else { self.expr(default)?; }
             self.patch(defined, self.body.code.len());
@@ -2530,7 +2538,10 @@ impl<'a> Emitter<'a, '_> {
         self.word(receiver);
         self.word(first);
         self.body.code.push(c.arguments.len() as u8);
-        if direct { self.eval_context(); } else { self.body.code.extend([0; 4]); }
+        if direct {
+            self.last_eval = Some(self.body.code.len());
+            self.eval_context();
+        } else { self.body.code.extend([0; 4]); }
         Some(())
     }
     fn eval_context(&mut self) {
@@ -2965,13 +2976,11 @@ impl<'a> Emitter<'a, '_> {
                         "||=" => Op::JumpTrue,
                         _ => Op::JumpNotNullish,
                     });
-                    if self.field_captures.direct && islands::anonymous_class(&a.right) {
-                        if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = a.left.as_simple_assignment_target()? { self.named_expr(&a.right, id.name.as_str())?; }
-                        else { self.expr(&a.right)?; }
+                    let name = jawsm::oxc::inferred_target_name(&a.left, a.span.start);
+                    if self.field_captures.direct && islands::anonymous_class(&a.right) && let Some(name) = name {
+                        self.named_expr(&a.right, name)?;
                     } else { self.expr(&a.right)?; }
-                    if Self::anonymous(&a.right) {
-                        if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = a.left.as_simple_assignment_target()? { self.function_name(id.name.as_str()); }
-                    }
+                    if Self::anonymous(&a.right) && let Some(name) = name { self.function_name(name); }
                     self.write_reference(&reference);
                     self.patch(done, self.body.code.len());
                     self.next = mark;
@@ -3038,13 +3047,11 @@ impl<'a> Emitter<'a, '_> {
                     self.expr(&a.right)?;
                     self.reg_op(op, left);
                 } else {
-                    if self.field_captures.direct && islands::anonymous_class(&a.right) {
-                        if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = a.left.as_simple_assignment_target()? { self.named_expr(&a.right, id.name.as_str())?; }
-                        else { self.expr(&a.right)?; }
+                    let name = jawsm::oxc::inferred_target_name(&a.left, a.span.start);
+                    if self.field_captures.direct && islands::anonymous_class(&a.right) && let Some(name) = name {
+                        self.named_expr(&a.right, name)?;
                     } else { self.expr(&a.right)?; }
-                    if Self::anonymous(&a.right) {
-                        if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = a.left.as_simple_assignment_target()? { self.function_name(id.name.as_str()); }
-                    }
+                    if Self::anonymous(&a.right) && let Some(name) = name { self.function_name(name); }
                 }
                 // A separately parsed function can have a proven outer slot
                 // only once it is placed. Keep the pre-RHS resolve until then.
@@ -3292,6 +3299,9 @@ impl<'a> Emitter<'a, '_> {
         if self.body.constructor != 0 { return self.abrupt_return(); }
         if self.body.suspension == 0 {
             if let Some(call) = self.last_call { self.body.code[call] = Op::TailCall.primary(); }
+            if let Some(flags) = self.last_eval.filter(|_| self.strict) {
+                self.body.code[flags + 1] |= (EVAL_TAIL >> 8) as u8;
+            }
         }
         self.op(Op::Return);
         Some(())
@@ -4351,6 +4361,7 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
         strict: scope_id.is_some_and(|id| scopes.scope_flags(id).is_strict_mode()),
         failure: None,
         last_call: None,
+        last_eval: None,
         dynamic_bindings: dynamic.0,
         completion_register: None,
         actual_register: None,
@@ -4452,7 +4463,10 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
         for (index, param) in params.items.iter().enumerate() {
             emitter.op(Op::Argument); emitter.body.code.extend((index as u32).to_le_bytes());
             let mut prepared = emitter.prepare_target(Target::Binding(&param.pattern, 8))?;
-            prepared.default = param.initializer.as_deref().or(prepared.default);
+            if let Some(initializer) = param.initializer.as_deref() {
+                let name = match &param.pattern { BindingPattern::BindingIdentifier(id) => Some(id.name.as_str()), _ => None };
+                prepared.default = Some((initializer, name));
+            }
             if emitter.apply_target(prepared).is_none() { *reason = emitter.failure.unwrap_or("parameter initializer"); return None; }
         }
         if let Some(rest) = &params.rest {
@@ -5179,14 +5193,9 @@ fn place_inner<B: PlacementBody, P: PlacementStub>(translator: &mut jawsm::WasmT
         for (at, name) in &body.private_fixups {
             if name.is_empty() {
                 let (index, length) = *eval_names.get_or_insert_with(|| {
-                    // Outer eval names grant syntax validation only. Never
-                    // include them in the private slot lookup below.
                     let mut names = eval_private_names.to_owned();
                     if let Some(context) = stub.context() {
-                        for name in context.private_names.iter().flatten() {
-                            if !names.is_empty() { names.push('\n'); }
-                            names.push_str(name);
-                        }
+                        for frame in &context.private_names { jawsm::push_private_frame(&mut names, frame.iter()); }
                     }
                     let units: Vec<_> = names.encode_utf16().collect();
                     let result = (body.strings.len(), units.len() as u32);
@@ -5199,7 +5208,12 @@ fn place_inner<B: PlacementBody, P: PlacementStub>(translator: &mut jawsm::WasmT
                 body.string_fixups.push(*at as u32);
                 continue;
             }
-            let (depth, slot) = stub.context().and_then(|c| c.private(name)).context("missing private layout")?;
+            // Classes around this body first, then those around the eval call.
+            let (depth, slot) = stub.context().and_then(|c| c.private(name)).or_else(|| {
+                let own = stub.context().map_or(0, |c| c.private_names.len());
+                jawsm::private_frames(eval_private_names).enumerate().find_map(|(depth, mut names)|
+                    names.position(|candidate| candidate == name).map(|slot| ((own + depth) as u32, slot as u32)))
+            }).context("missing private layout")?;
             body.code[*at..*at+4].copy_from_slice(&depth.to_le_bytes());
             body.code[*at+4..*at+8].copy_from_slice(&slot.to_le_bytes());
         }

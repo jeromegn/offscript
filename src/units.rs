@@ -1825,7 +1825,8 @@ fn cleanup_unit(
     // Only use the stock script tags and its own installed code indices.
     let script = runtime.variant == Variant::Script && runtime.options.optimize_function_tables;
     let array = if script { runtime.code_entries()?.get("$Array_isArray") } else { None };
-    crate::late_cleanup::run_unit(module, chars, script, array)
+    let scalar_dispatch = runtime.manifest.globals.get(crate::call_arguments::FLIP).is_some();
+    crate::late_cleanup::run_unit(module, chars, script, array, scalar_dispatch)
 }
 
 fn lower_tables_with_feedback(module: &mut WatModule, runtime: &Runtime, base: usize, feedback: Option<&crate::call_feedback::Bodies>, constructors: Option<&std::collections::BTreeSet<String>>, native_wasm: bool, whole_script: bool, specialization: Option<crate::speculative::Batch<'_>>) -> Result<crate::call_protocol::Stats> {
@@ -4806,7 +4807,8 @@ fn compile_dynamic_unit(
             crate::web_assembly::inject(&mut translator.module,runtime.options)?;
         }
         Unit::OxcScript(mut script, arena) => {
-            inherit_private = caller_private && script.catalog.functions.iter().any(|function| function.direct_eval);
+            inherit_private = caller_private && (script.caller_private
+                || script.catalog.functions.iter().any(|function| function.direct_eval));
             if request.kind == DynamicKind::Script && lazy.is_none() {
                 script_call_sites = crate::call_feedback::script::source_sites(text.parsed, &request.script_call_feedback, Some(&script.program));
             }
@@ -4822,7 +4824,7 @@ fn compile_dynamic_unit(
         }
     };
     if inherit_private {
-        translator.inherit_eval_private_names(request.parameters.split('\n').filter(|name| !name.is_empty()));
+        translator.inherit_eval_private_names(&request.parameters);
     }
     let layout = crate::layout::active();
     if layout {

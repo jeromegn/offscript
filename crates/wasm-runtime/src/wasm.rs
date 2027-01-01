@@ -908,6 +908,14 @@ pub fn generate_module() -> WatModule {
             host_id: mut i64,
         }
 
+        // A running [[Construct]] that entered another realm: the metadata of
+        // the call, its constructor, and the realm that it returns to.
+        struct CrossConstruct {
+            meta: FunctionMetadata,
+            constructor: Function,
+            caller: Realm,
+        }
+
         struct Array {
             array: mut AnyrefArray,
             length: mut i32,
@@ -1539,6 +1547,7 @@ pub fn generate_module() -> WatModule {
         static mut fs_realm: Nullable<Realm> = null;
         static mut fs_realm_tag: i32 = 0;
         static mut fs_realm_count: i32 = 0;
+        static mut fs_cross_construct: Nullable<CrossConstruct> = null;
         static mut fs_first_realm_host_id: i64 = 0;
         // The constructors that the preludes implement in JavaScript, each
         // followed by its prototype, in registration order (the same in every
@@ -1898,15 +1907,41 @@ pub fn generate_module() -> WatModule {
                throw!(JSException, create_error(data!("ReferenceError"), create_string_from_array("Super constructor may only be called once")));
            }
 
-           fn fs_derived_constructor_return(value: anyref, this: anyref, initialized: i32) -> anyref {
+           fn fs_derived_constructor_return(value: anyref, this: anyref, initialized: i32, meta: anyref) -> anyref {
                if is_object(value) { return value; }
                if ref_test!(value, null) {
-                   if initialized == 0 {
-                       throw!(JSException, create_error(data!("ReferenceError"), create_string_from_array("Must call super constructor before returning from derived constructor")));
-                   }
-                   return this;
+                   if initialized != 0 { return this; }
                }
-               throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Derived constructors may only return object or undefined")));
+               return fs_derived_return_error(value, meta);
+           }
+
+           // [[Construct]] checks a derived constructor's result after the
+           // caller's context is running again, so the error is of the realm
+           // that constructed it. Restore this realm before unwinding: the
+           // frames up to the realm switch still belong to it.
+           fn fs_derived_return_error(value: anyref, meta: anyref) -> anyref {
+               let running: Nullable<Realm> = fs_realm;
+               if fs_realm_count != 0 {
+                   if !ref_test!(fs_cross_construct, null) {
+                       let cross: CrossConstruct = fs_cross_construct as CrossConstruct;
+                       if cross.meta == (meta as FunctionMetadata) {
+                           // super() shares the metadata of the constructor
+                           // that calls it, but not the running constructor.
+                           if (fs_current_constructor(meta) as Function) == cross.constructor { fs_realm_enter(cross.caller); }
+                       }
+                   }
+               }
+               let error: anyref;
+               if ref_test!(value, null) {
+                   error = create_error(data!("ReferenceError"), create_string_from_array("Must call super constructor before returning from derived constructor"));
+               } else {
+                   error = create_error(data!("TypeError"), create_string_from_array("Derived constructors may only return object or undefined"));
+               }
+               if fs_realm_count != 0 {
+                   fs_realm_enter(running as Realm);
+               }
+               throw!(JSException, error);
+               return null;
            }
 
            fn fs_derived_field_init_marker() {
@@ -51352,16 +51387,23 @@ pub fn generate_module() -> WatModule {
                 return fs_call_explicit(function, this, arguments, meta);
             }
             let result: anyref;
+            let outer: Nullable<CrossConstruct> = fs_cross_construct;
+            if ref_test!(meta, FunctionMetadata) {
+                fs_cross_construct = CrossConstruct { meta: meta as FunctionMetadata, constructor: function, caller: previous };
+            }
             fs_realm_enter(target as Realm);
             try {
                 result = fs_call_explicit(function, this, arguments, meta);
             } catch(JSException, exception: anyref) {
+                fs_cross_construct = outer;
                 fs_realm_enter(previous);
                 throw!(JSException, exception);
             } catch(GeneratorReturn, return_value: anyref) {
+                fs_cross_construct = outer;
                 fs_realm_enter(previous);
                 throw!(GeneratorReturn, return_value);
             }
+            fs_cross_construct = outer;
             fs_realm_enter(previous);
             return result;
         }

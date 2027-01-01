@@ -186,6 +186,8 @@ fn compile_data<T: Host>(
             start = next;
             continue;
         }
+        // A new evaluation of a tagged template makes a new template object.
+        let tagged = crate::syntax_support::may_tag_templates(&request.body) || request.parameters.contains('`');
         drop(request); // register_hashed_names can extend the only Arc in place.
         // Expression-only evals have no function which can request source
         // text later. Keep reflection data only for units with descriptors.
@@ -219,14 +221,16 @@ fn compile_data<T: Host>(
         }
         // A returned function can outlive the current call. The host caps
         // successful compiler outputs and their cumulative size per store.
-        let state = caller.data_mut().offscript_mut().dynamic.as_mut().unwrap();
-        state.linked.insert(
-            key,
-            Linked {
-                entry,
-                root: unit.root,
-            },
-        );
+        if !tagged {
+            let state = caller.data_mut().offscript_mut().dynamic.as_mut().unwrap();
+            state.linked.insert(
+                key,
+                Linked {
+                    entry,
+                    root: unit.root,
+                },
+            );
+        }
         return Ok(Some(entry));
     }
 }

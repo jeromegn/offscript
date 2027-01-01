@@ -15,6 +15,8 @@ use tarnik_ast::{Global, Nullable, TypeDefinition, WasmType as T, WatFunction, W
 /// keyed by structure rather than by realm, and host bookkeeping.
 const AGENT_GLOBALS: &[&str] = &[
     "$fs_realm",
+    // The cross-realm [[Construct]] on the stack, like the current function.
+    "$fs_cross_construct",
     // Decimal primitives contain only their Latin-1 storage and scalar metadata.
     "$fs_decimal_strings",
     "$fs_key_strings",
@@ -1036,6 +1038,47 @@ mod tests {
         print('realms ok');
     "#;
 
+    // [[Construct]] checks a derived constructor's result after the callee's
+    // context is gone, so those errors belong to the realm that constructs.
+    const CONSTRUCT: &str = r#"
+        function check(condition, message) { if (!condition) throw new Error(message); }
+        function thrown(f) { try { f(); } catch (e) { return e; } return 'nothing thrown'; }
+        var other = $262.createRealm().global;
+        var value = '(0, class extends Object { constructor() { return 1; } })';
+        var uninitialized = '(0, class extends Object { constructor() {} })';
+        var OtherValue = other.eval(value), OtherUninitialized = other.eval(uninitialized);
+        check(thrown(() => new OtherValue()) instanceof TypeError, 'a primitive result');
+        check(thrown(() => new OtherUninitialized()) instanceof ReferenceError, 'this was never bound');
+        check(thrown(() => Reflect.construct(OtherValue, [])) instanceof TypeError, 'Reflect.construct');
+        check(thrown(() => new (class extends OtherValue {})()) instanceof TypeError, 'super() of a default constructor');
+        check(thrown(() => new (class extends OtherValue { constructor() { super(); } })()) instanceof TypeError, 'super()');
+        // The reverse direction, and both constructors in the other realm.
+        other.Value = class extends Object { constructor() { return 1; } };
+        check(other.eval('try { new Value() } catch (e) { e instanceof TypeError }') === true, 'into the main realm');
+        check(thrown(() => other.eval('new ' + value)) instanceof other.TypeError, 'within the other realm');
+        // The body itself runs in the constructor's realm.
+        var Early = other.eval('(0, class extends Object { constructor() { this.x; } })');
+        check(thrown(() => new Early()) instanceof other.ReferenceError, 'this inside the body');
+        // A same-realm construct inside a cross-realm one, before and after it
+        // has made a cross-realm call of its own.
+        other.local = function () { return thrown(() => new OtherUninitialized()); };
+        other.OtherValue = OtherValue;
+        other.errors = [];
+        var Outer = other.eval(`(0, class extends Object {
+            constructor() {
+                try { new OtherValue(); } catch (e) { errors.push(e); }
+                errors.push(local());
+                try { new OtherValue(); } catch (e) { errors.push(e); }
+                return 1;
+            }
+        })`);
+        check(thrown(() => new Outer()) instanceof TypeError, 'the outer construct');
+        check(other.errors[0] instanceof other.TypeError && other.errors[2] instanceof other.TypeError, 'the nested constructs');
+        check(other.errors[1] instanceof ReferenceError, 'a nested call back into the main realm');
+        check([].concat === Array.prototype.concat && thrown(() => null.x) instanceof TypeError, 'the realm is restored');
+        print('realms ok');
+    "#;
+
     // Jobs of another realm's `finally`, drained by the main realm.
     const FINALLY: &str = r#"
         var other = $262.createRealm().global, failures = [];
@@ -1138,6 +1181,14 @@ mod tests {
     }
 
     #[test]
+    fn derived_construct_errors_of_other_realms() {
+        let units = crate::conformance::execute_units(&[request_for(CONSTRUCT)])
+            .unwrap()
+            .expect("compiles as a unit");
+        assert_passes(&units[0]);
+    }
+
+    #[test]
     fn weak_collections_of_several_realms() {
         let requests = [request_for(WEAK)];
         let units = crate::conformance::execute_units(&requests)
@@ -1230,6 +1281,7 @@ mod tests {
             "$thenables",
             "$current_function",
             "$fs_realm",
+            "$fs_cross_construct",
             "$fs_field_caches",
             "$fs_define_key_static",
             "$fs_define_key_text",

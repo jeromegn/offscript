@@ -8,9 +8,9 @@
 // no dynamic compiler, so the cases run where eval is a function: the
 // linked-unit harnesses (tier0_js_corpus, tier0_independent_js_corpus) and
 // the CLI. Direct eval syntax stays inside source text for that reason.
-// Not here because they fail on main before this change (both paths): eval
-// of `super()` in a derived constructor (ReferenceError) and of `this.#x`
-// (TypeError, unsupported); see docs/eval-direct-path.md.
+// Not here because it still fails on both paths: eval of `super()` in a
+// derived constructor (ReferenceError). Private names of the caller are in
+// wave16-test262-final46.js.
 // Shared by the generator (node) and the regression: evaluate the cases and describe each outcome.
 function describeValue(v) {
   if (typeof v === 'function') return 'function';

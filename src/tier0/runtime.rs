@@ -1598,7 +1598,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
       local.get $cell ref.as_non_null local.get $initialized call $fs_derived_cell_initialized local.set $initialized end";
     handlers.push(format!("{refresh} local.get $initialized call $fs_require_derived_this local.get $this local.set $acc"));
     handlers.push(format!("{refresh} local.get $initialized call $fs_require_derived_this call $get_super local.set $acc"));
-    handlers.push(format!("{refresh} local.get $acc local.get $this local.get $initialized call $fs_derived_constructor_return return"));
+    handlers.push(format!("{refresh} local.get $acc local.get $this local.get $initialized local.get $meta call $fs_derived_constructor_return return"));
     handlers.push("local.get $meta call $fs_current_constructor call $get_own_prototype local.set $acc".into());
     let super_call = format!("{} call $fs_require_constructor local.set $super_constructor
         local.get $this local.get $meta ref.cast (ref $FunctionMetadata) struct.get $FunctionMetadata $new_target
@@ -1672,9 +1672,26 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         else local.get $meta ref.test (ref $FunctionMetadata)
           if (result anyref) local.get $meta ref.cast (ref $FunctionMetadata) struct.get $FunctionMetadata $new_target else ref.null any end end
         local.get $pc i32.load offset=10 local.get $pc i32.load offset=14
-        local.get $pc i32.load16_u offset=8 call $fs_direct_eval_with_base local.set $acc
-        ref.null $JSArgs local.set $args", get(1), get(3));
-    handlers.push(format!("{copy_args} {direct_eval}"));
+        local.get $pc i32.load16_u offset=8 i32.const {own_flags} i32.and call $fs_direct_eval_with_base local.set $acc
+        ref.null $JSArgs local.set $args", get(1), get(3), own_flags = super::EVAL_TAIL - 1);
+    // A strict function returning its own call through the name `eval`
+    // restarts like TailCall; the flag is set only on such returns.
+    handlers.push(format!(
+        "{copy_args}
+         local.get $pc i32.load16_u offset=8 i32.const {tail} i32.and
+         if
+           {callee} ref.test (ref $Function)
+           if
+             {callee} ref.cast (ref $Function) local.get $function ref.cast (ref null $Function) ref.eq
+             if
+               local.get $args global.set $fs_tier0_tail_args
+               local.get $record i32.load offset=20 i32.const 4 i32.and
+               if (result anyref) local.get $this else {call_receiver} end global.set $fs_tier0_tail_this
+               ref.null any return
+             end
+           end
+         end
+         {direct_eval}", tail = super::EVAL_TAIL, callee = get(1)));
     handlers.push(format!("{} {} call $set_timeout local.set $acc", get(1), get(3)));
     handlers.push(format!("{} ref.cast (ref $Array) call $fs_spread_array_to_arguments call $fs_set_timeout_from_arguments local.set $acc", get(1)));
     handlers.push(format!("local.get $pc i32.load8_u offset=1 {} call $fs_tier0_intrinsic local.set $acc", rd(2)));
@@ -1704,7 +1721,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
          end end
          local.get $array i32.const 10 i32.const 0 call $bigint_from_digits");
     handlers.push("local.get $pc i32.load offset=1 local.get $pc i32.load offset=5 call $fs_tier0_bigint_literal local.set $acc".into());
-    handlers.push(format!("{} call $fs_tier0_call_arguments local.set $args {}", get(5), direct_eval.replace("offset=10", "offset=9").replace("offset=14", "offset=13").replace("offset=8 call $fs_direct_eval", "offset=7 call $fs_direct_eval")));
+    handlers.push(format!("{} call $fs_tier0_call_arguments local.set $args {}", get(5), direct_eval.replace("offset=10", "offset=9").replace("offset=14", "offset=13").replace("i32.load16_u offset=8", "i32.load16_u offset=7")));
     handlers.extend(super::object_env::handlers(module, save_scope, get));
     handlers.push("local.get $function_scope local.get $pc i32.load offset=1 local.get $acc call $fs_put_binding_reference".into());
     handlers.push("ref.null any local.get $pc i32.load offset=1 array.new $JSArgs local.set $acc".into());

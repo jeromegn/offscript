@@ -22,9 +22,8 @@ if (typeof boundaryEval === 'function' && typeof globalThis.Function === 'functi
         boundaryCheck(eval('"#"'), '#');
         boundaryCheck(eval('class Local { #value = 31; read() { return this.#value; } } new Local().read()'), 31);
         // Build the token inside nested eval: the outer eval has no private
-        // access, but must retain its caller's validation grant.
-        try { eval('eval("this." + String.fromCharCode(35) + "unused")'); throw new Error("missing unsupported error"); }
-        catch (error) { boundaryCheck(error.name, 'TypeError'); }
+        // access, but must pass on its caller's private environment.
+        boundaryCheck(eval('eval("this." + String.fromCharCode(35) + "unused")'), undefined);
         try { eval('eval("this." + String.fromCharCode(35) + "missing")'); throw new Error("missing syntax error"); }
         catch (error) { boundaryCheck(error.name, 'SyntaxError'); }
         return eval('var answer = 23; eval("answer + 1")');

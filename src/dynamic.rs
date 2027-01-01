@@ -2195,6 +2195,13 @@ fn source_digest(kind_and_flags: i32, parameters: &[u8], body: &[u8]) -> [u8; 32
     hasher.finalize().into()
 }
 
+/// The key of a unit that never enters the reuse map (it may hold tagged
+/// templates): `key` and its data's address, which no live unit shares.
+fn tagged_unit_key(key: [u8; 32], data_start: u32) -> [u8; 32] {
+    use sha2::Digest as _;
+    sha2::Sha256::new().chain_update(key).chain_update(data_start.to_le_bytes()).finalize().into()
+}
+
 /// Bytes a linked unit keeps besides its compiled image (`Module::image_range`):
 /// its instance and vmctx, its module's metadata and its registrations. 500
 /// copies of a two-function unit kept 54 KiB each against a 22.7 KB image
@@ -2704,6 +2711,12 @@ fn compile<T: crate::embedding::Host>(
         let data = memory.data(&*caller);
         let parameters = data.get(at..at + parameters * 2).context("source out of bounds")?;
         let body = data.get(at + parameters.len()..at + parameters.len() + body * 2).context("source out of bounds")?;
+        // Code of only comments and white space declares and does nothing:
+        // no unit, and no UTF-8 form for its text (it may hold a lone
+        // surrogate) is needed.
+        if matches!(kind, DynamicKind::Eval | DynamicKind::DirectEval) && only_trivia(body) {
+            return literal_entry(caller, runtime, Literal::Value(wasmtime::Val::AnyRef(None)));
+        }
         // A regexp literal must begin with '/'. Probe in place before
         // materializing UTF-16 or hashing. Comments cannot be regexp literals;
         // large comment-prefixed evals need no temporary unit vector either.
@@ -3140,6 +3153,12 @@ fn place_and_link<T: crate::embedding::Host>(
         grown?;
     };
     let data_start = request.data_start;
+    // Each evaluation of a tagged template's source makes a new template
+    // object, so this unit never serves a second evaluation. Its key must
+    // still differ from its siblings': release decides by key.
+    let tagged = key.is_some()
+        && (crate::syntax_support::may_tag_templates(&request.body) || request.parameters.contains('`'));
+    let key = if tagged { key.map(|key| tagged_unit_key(key, data_start)) } else { key };
     let identity = compiled.lazy_program.as_ref().and_then(|program| program.scripts.first()).map(|script| script.identity);
     // The store's name cache must be the only holder of its list again
     // before linking appends to it (`link_names`), or the append copies it.
@@ -3186,7 +3205,12 @@ fn place_and_link<T: crate::embedding::Host>(
         lazy_script::pin(caller, program, base, usize::MAX);
         caller.data_mut().offscript_mut().dynamic.as_mut().unwrap().lazy_scripts.last_mut().unwrap().dynamic_key = key;
         Some(base)
-    } else { None };
+    } else {
+        // Template objects are kept by namespace and site: a unit with only a
+        // root has no functions to reserve its namespace.
+        if tagged { caller.data_mut().offscript_mut().dynamic.as_mut().unwrap().lazy_next = base + 1; }
+        None
+    };
     let count = code_count(&unit.wasm);
     if kind == DynamicKind::Module {
         let instance = instance.context("module has no native instance")?;
@@ -3219,7 +3243,7 @@ fn place_and_link<T: crate::embedding::Host>(
         if let Some(base) = namespace { state.regions.track_namespace(base); }
     }
     if let Some(key) = key {
-        state.linked.insert(key, Linked { entry, root });
+        if !tagged { state.linked.insert(key, Linked { entry, root }); }
         if let Some(count) = count {
             let code = table_length as u32..table_length as u32 + count;
             if let Some((start, end)) = segment { state.regions.stats.segment_bytes += u64::from(end - start); }
@@ -5625,6 +5649,31 @@ fn is_white_space(unit: u16) -> bool {
     ) || is_line_terminator(unit)
 }
 
+/// Whether source text, as UTF-16 bytes, is only white space, line terminators
+/// and complete comments. An HTML-like or hashbang comment answers no: the
+/// parser decides where those are allowed. Stops at the first token.
+fn only_trivia(source: &[u8]) -> bool {
+    let mut units = source.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]]));
+    while let Some(unit) = units.next() {
+        if is_white_space(unit) { continue; }
+        if unit != u16::from(b'/') { return false; }
+        match units.next() {
+            Some(0x2f) => { units.find(|unit| is_line_terminator(*unit)); }
+            Some(0x2a) => {
+                let mut star = false;
+                // `any` stops after the closing slash, or ends unclosed.
+                if !units.any(|unit| {
+                    let closed = star && unit == u16::from(b'/');
+                    star = unit == u16::from(b'*');
+                    closed
+                }) { return false; }
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
 /// Eval code that is one regular expression literal statement, as
 /// RegularExpressionLiteral delimits it: `/body/flags`, with surrounding
 /// white space and an optional semicolon. The body may hold any code unit
@@ -6688,6 +6737,22 @@ fn compiler(
 mod tests {
     use super::RuntimeGlobal;
     use crate::embedding::Host as _;
+
+    #[test]
+    fn eval_code_of_only_trivia() {
+        let trivia = |source: &[u16]| super::only_trivia(&source.iter().flat_map(|unit| unit.to_le_bytes()).collect::<Vec<_>>());
+        let text = |source: &str| trivia(&source.encode_utf16().collect::<Vec<_>>());
+        for source in ["", " \t\u{feff}\n", "//", "// a", "/**/", "/***/", "/* a\n * b */ // c\u{2028} /*/ */", "//a\r\n/* */\n"] {
+            assert!(text(source), "{source:?}");
+        }
+        for source in ["a", ";", "/", "/ /", "/*", "/*/", "/* *", "/* */ a", "// a\nb", "// a\u{2029}b", "<!-- a", "-->", "#!a", "/a/"] {
+            assert!(!text(source), "{source:?}");
+        }
+        // Comments may hold lone surrogates.
+        assert!(trivia(&[0x2f, 0x2f, 0xd800]));
+        assert!(trivia(&[0x2f, 0x2a, 0xdc00, 0x2a, 0x2f]));
+        assert!(!trivia(&[0xd800]));
+    }
 
     #[test]
     fn gc_heap_struct_i32_census_matches_subtypes_and_validates_queries() {

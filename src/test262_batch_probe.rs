@@ -24,18 +24,18 @@ fn batch_rejects_empty_or_oversized_requests() {
 
 #[test]
 fn preflight_matches_single_case_parse_and_unsupported_results() {
-    // Units lower regular expression literals, direct eval, import() and
-    // with statements; super() in an arrow of a constructor whose class
-    // has fields is still unsupported.
-    const UNSUPPORTED: &str = "class A extends Object { x = 1; constructor() { (() => super())(); } }";
-    let nested = format!("function f() {{ {UNSUPPORTED} }}");
+    // Once unsupported code: units now lower everything that parses, but for
+    // templates past i32::MAX. Where a single case compiles, preflight must
+    // pass it; where it does not, both must report the same outcome.
+    const FORMERLY_UNSUPPORTED: &str = "class A extends Object { x = 1; constructor() { (() => super())(); } }";
+    let nested = format!("function f() {{ {FORMERLY_UNSUPPORTED} }}");
     let mut requests: Vec<_> = [
         ("", "let = ;"),
         ("let = ;", "let x = 1;"),
         ("", nested.as_str()),
-        ("", UNSUPPORTED),
-        (UNSUPPORTED, "eval('1');"),
-        (UNSUPPORTED, "let = ;"),
+        ("", FORMERLY_UNSUPPORTED),
+        (FORMERLY_UNSUPPORTED, "eval('1');"),
+        (FORMERLY_UNSUPPORTED, "let = ;"),
         ("", "let x = 1;"),
     ]
     .into_iter()
@@ -47,11 +47,10 @@ fn preflight_matches_single_case_parse_and_unsupported_results() {
         ..Default::default()
     })
     .collect();
-    // A SyntaxError when "use strict" is prepended; raw, sloppy code that
-    // does not lower.
+    // A SyntaxError when "use strict" is prepended, and not when raw.
     for raw in [false, true] {
         requests.push(super::Request {
-            source: format!("with ({{}}) {{}} {UNSUPPORTED}"),
+            source: format!("with ({{}}) {{}} {FORMERLY_UNSUPPORTED}"),
             harness: String::new(),
             strict: true,
             raw,
@@ -60,13 +59,7 @@ fn preflight_matches_single_case_parse_and_unsupported_results() {
     }
     let outcomes = super::preflight_batch(&requests).unwrap();
     for (index, (request, actual)) in requests.iter().zip(&outcomes).enumerate() {
-        if index == 6 {
-            assert_eq!(
-                (actual.phase.as_str(), actual.status.as_str()),
-                ("compile", "pass")
-            );
-            continue;
-        }
+        assert_eq!(actual.status == "pass", [2, 3, 4, 6, 8].contains(&index), "case {index}");
         let expected = match super::compile(request) {
             Ok(Err(outcome)) => outcome,
             Err(error) => {
@@ -74,7 +67,7 @@ fn preflight_matches_single_case_parse_and_unsupported_results() {
                 outcome.diagnostic = Some(format!("{error:#}"));
                 outcome
             }
-            Ok(Ok(_)) => panic!("case {index} unexpectedly compiled"),
+            Ok(Ok(_)) => super::Outcome::new("compile", "pass"),
         };
         assert_eq!(
             (

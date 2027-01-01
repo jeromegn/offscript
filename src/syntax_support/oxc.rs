@@ -17,7 +17,6 @@ fn check_node(program: &Program<'_>, units: bool, modules: bool) -> anyhow::Resu
         modules,
         missing: None,
         derived_class: false,
-        instance_elements: false,
         derived_constructor: false,
         arrow_super: false,
     };
@@ -28,12 +27,36 @@ fn check_node(program: &Program<'_>, units: bool, modules: bool) -> anyhow::Resu
     Ok(())
 }
 
+/// Whether dynamic code, parsed as a function body, may contain a tagged
+/// template. Each evaluation of such code is a new Parse Node with its own
+/// template objects, so a compiled unit of it runs for one evaluation only.
+/// Code without a backtick is decided without parsing; code that does not
+/// parse this way, or is too large to parse twice, counts as tagged.
+pub(crate) fn may_tag_templates(source: &str) -> bool {
+    struct Tagged(bool);
+    impl<'a> Visit<'a> for Tagged {
+        fn visit_expression(&mut self, expression: &Expression<'a>) {
+            if !self.0 { walk::walk_expression(self, expression); }
+        }
+        fn visit_tagged_template_expression(&mut self, _: &TaggedTemplateExpression<'a>) { self.0 = true; }
+    }
+    if !source.as_bytes().contains(&b'`') { return false; }
+    if source.len() > 64 << 10 { return true; }
+    let arena = oxc_allocator::Allocator::default();
+    let parsed = oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::script())
+        .with_options(oxc_parser::ParseOptions { allow_return_outside_function: true, ..Default::default() })
+        .parse();
+    if !parsed.diagnostics.is_empty() { return true; }
+    let mut tagged = Tagged(false);
+    tagged.visit_program(&parsed.program);
+    tagged.0
+}
+
 struct Check {
     units: bool,
     modules: bool,
     missing: Option<&'static str>,
     derived_class: bool,
-    instance_elements: bool,
     derived_constructor: bool,
     arrow_super: bool,
 }
@@ -151,17 +174,9 @@ impl<'a> Visit<'a> for Check {
         if let Some(heritage) = &class.heritage {
             self.visit_class_heritage(heritage);
         }
-        let outer = (self.derived_class, self.instance_elements);
-        self.derived_class = class.heritage.is_some();
-        self.instance_elements = class.body.body.iter().any(|element| match element {
-            ClassElement::PropertyDefinition(field) => !field.r#static,
-            ClassElement::MethodDefinition(method) => {
-                !method.r#static && method.key.is_private_identifier()
-            }
-            _ => false,
-        });
+        let outer = std::mem::replace(&mut self.derived_class, class.heritage.is_some());
         self.visit_class_body(&class.body);
-        (self.derived_class, self.instance_elements) = outer;
+        self.derived_class = outer;
     }
 
     fn visit_method_definition(&mut self, method: &MethodDefinition<'a>) {
@@ -169,7 +184,7 @@ impl<'a> Visit<'a> for Check {
         let outer = (self.derived_constructor, self.arrow_super);
         if method.kind == MethodDefinitionKind::Constructor {
             self.derived_constructor = self.derived_class;
-            self.arrow_super = self.derived_class && !self.instance_elements;
+            self.arrow_super = self.derived_class;
         } else {
             self.derived_constructor = false;
         }
@@ -199,6 +214,21 @@ impl<'a> Visit<'a> for Check {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tagged_templates_in_dynamic_code() {
+        use super::may_tag_templates;
+        for source in ["", "x", "'a'", "`a`", "`a${b}c`", "'`'", "return `a`", "// `\n1", "f(`a`)"] {
+            assert!(!may_tag_templates(source), "{source}");
+        }
+        for source in ["t`a`", "`${t`a`}`", "return t`a`", "(() => class { m() { return this.t`a`; } })", "a.b`c`;"] {
+            assert!(may_tag_templates(source), "{source}");
+        }
+        // Undecided counts as tagged: code that only parses with its caller's
+        // context, and code too large to parse twice.
+        assert!(may_tag_templates("new.target; `a`") && may_tag_templates("`"));
+        assert!(may_tag_templates(&format!("`{}`", "a".repeat(64 << 10))));
+    }
 
     #[test]
     fn capability_checks_preserve_native_boundaries() {
@@ -239,10 +269,6 @@ mod tests {
             // than retaining a second parser and capability implementation.
             for units in [false, true] {
                 let feature = match source {
-                    "class A extends Object { x; constructor() { (() => super())(); } }"
-                    | "class A extends Object { #x; constructor() { (() => super())(); } }"
-                    | "class A extends Object { #x() {} constructor() { (() => super())(); } }" =>
-                        Some("super constructor calls outside supported derived constructors"),
                     "eval('1');" | "eval?.('1');" | "(eval)?.('1');" | "eval?.x;"
                     | "(eval)?.['x'];" | "eval?.x();"
                     | "class A { #x; method() { return eval?.#x; } }" if !units => Some("eval"),

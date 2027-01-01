@@ -82,6 +82,24 @@ fn rebind_field_scope(instructions: &mut InstructionsList, scope: &str) -> bool 
     used
 }
 
+/// Append one class's private names, in slot order, to the list that eval
+/// code gets from its caller: a name per line, outermost class first, with an
+/// empty line between classes. Identifier spellings hold no line terminator.
+/// A class without private names has no environment, and adds nothing.
+pub fn push_private_frame(text: &mut String, names: impl Iterator<Item = impl std::fmt::Display>) {
+    use std::fmt::Write as _;
+    for (slot, name) in names.enumerate() {
+        if !text.is_empty() { text.push_str(if slot == 0 { "\n\n" } else { "\n" }); }
+        write!(text, "{name}").unwrap();
+    }
+}
+
+/// The classes of `push_private_frame`'s text, innermost first, each with its
+/// names in slot order.
+pub fn private_frames(text: &str) -> impl Iterator<Item = impl Iterator<Item = &str>> {
+    text.rsplit("\n\n").filter(|frame| !frame.is_empty()).map(|frame| frame.split('\n'))
+}
+
 /// Read the this binding back from the constructor's cell, where an arrow
 /// function's super() call stores it.
 fn derived_cell_refresh() -> InstructionsList {
@@ -112,6 +130,7 @@ fn validate_derived_constructor_returns(instructions: &mut InstructionsList, sup
                     W::local_get("$__fs_derived_return_value"),
                     W::local_get("$this"),
                     W::local_get("$__fs_derived_this_initialized"),
+                    W::local_get("$meta"),
                     W::call("$fs_derived_constructor_return"),
                     W::Return,
                 ]);
@@ -1353,8 +1372,10 @@ impl WasmTranslator {
             && !self.current_function().locals.contains_key(tarnik_ast::NameText::new("$__oxc_script_completion")))
             || self.eval_environment.as_ref().is_some_and(|environment| !environment.global);
         let in_parameters = self.parameter_context == Some(true);
-        let derived_constructor = self.derived_constructor_frames.last() == Some(&true)
-            || self.derived_lexical_context_frames.last() == Some(&true);
+        // Arrows take `super()` from the nearest function that is not one.
+        // Only arrows up to script or eval code have no constructor at all.
+        let derived_constructor = self.arrow_frames.iter().rev().zip(self.derived_constructor_frames.iter().rev())
+            .find(|(arrow, _)| !**arrow).is_some_and(|(_, derived)| *derived);
         // new.target is available where the function has its own; at top
         // level of direct eval code, the eval's caller's is passed on.
         // An arrow's $new_target local captures its owner's; arrows only up
@@ -1385,13 +1406,10 @@ impl WasmTranslator {
         instructions.extend(var_scope);
         instructions.extend(this);
         instructions.extend(new_target.unwrap_or_else(|| vec![W::ref_null_any()]));
-        // Identifier spellings cannot contain line terminators. Keep this
-        // immutable metadata in the unit's static data, shared by every call.
-        use std::fmt::Write as _;
+        // Immutable metadata in the unit's static data, shared by every call.
         let mut private_names = String::new();
-        for (name, _, _, _) in self.private_name_environments.iter().flatten() {
-            if !private_names.is_empty() { private_names.push('\n'); }
-            write!(&mut private_names, "{}", self.interner.resolve_expect(*name)).unwrap();
+        for names in &self.private_name_environments {
+            push_private_frame(&mut private_names, names.iter().map(|(name, ..)| self.interner.resolve_expect(*name)));
         }
         let (private_at, private_length) = self.insert_data_string(&private_names);
         instructions.extend([

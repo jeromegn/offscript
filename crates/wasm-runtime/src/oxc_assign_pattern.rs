@@ -2,19 +2,25 @@
 //! bindings, while resolving each reference at its specified evaluation point.
 use super::*;
 
-fn maybe<'a, 'b>(p: &'b AssignmentTargetMaybeDefault<'a>) -> (&'b AssignmentTarget<'a>, Option<&'b Expression<'a>>) {
-    match p { AssignmentTargetMaybeDefault::AssignmentTargetWithDefault(p) => (&p.binding, Some(&p.init)), p => (p.as_assignment_target().unwrap(), None) }
+/// A default and the name it gives an anonymous function.
+type Default<'a, 'b> = (&'b Expression<'a>, Option<&'b str>);
+
+fn maybe<'a, 'b>(p: &'b AssignmentTargetMaybeDefault<'a>) -> (&'b AssignmentTarget<'a>, Option<Default<'a, 'b>>) {
+    match p {
+        AssignmentTargetMaybeDefault::AssignmentTargetWithDefault(p) => (&p.binding, Some((&p.init, inferred_target_name(&p.binding, p.span.start)))),
+        p => (p.as_assignment_target().unwrap(), None),
+    }
 }
 pub(super) fn supports(p: &AssignmentTarget<'_>) -> bool {
     if assignment_target(p).is_some() { return true; }
     match p {
         AssignmentTarget::CallExpression(call) => call_supported(call),
-        AssignmentTarget::ArrayAssignmentTarget(p) => p.elements.iter().flatten().all(|p| { let (p, d) = maybe(p); supports(p) && d.is_none_or(expression) }) && p.rest.as_ref().is_none_or(|r| supports(&r.target)),
+        AssignmentTarget::ArrayAssignmentTarget(p) => p.elements.iter().flatten().all(|p| { let (p, d) = maybe(p); supports(p) && d.is_none_or(|(d, _)| expression(d)) }) && p.rest.as_ref().is_none_or(|r| supports(&r.target)),
         AssignmentTarget::ObjectAssignmentTarget(p) => p.properties.iter().all(|p| match p {
             AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(p) => p.init.as_ref().is_none_or(expression),
             AssignmentTargetProperty::AssignmentTargetPropertyProperty(p) => {
                 let (target, default) = maybe(&p.binding);
-                (!p.computed || p.name.as_expression().is_some_and(expression)) && supports(target) && default.is_none_or(expression)
+                (!p.computed || p.name.as_expression().is_some_and(expression)) && supports(target) && default.is_none_or(|(d, _)| expression(d))
             }
         }) && p.rest.as_ref().is_none_or(|r| supports(&r.target)),
         _ => false,
@@ -39,8 +45,8 @@ impl WasmTranslator {
         }
         (resolve, write)
     }
-    fn oxc_assign_default(&mut self, mut value: InstructionsList, default: Option<&Expression<'_>>, name: Option<&str>) -> InstructionsList {
-        if let Some(default) = default {
+    fn oxc_assign_default(&mut self, mut value: InstructionsList, default: Option<Default<'_, '_>>) -> InstructionsList {
+        if let Some((default, name)) = default {
             let selected = self.current_function().add_local("$assign_default", WasmType::Anyref);
             let mut fallback = self.oxc_named_expression(default, name);
             fallback.push(W::local_set(&selected));
@@ -49,18 +55,17 @@ impl WasmTranslator {
         }
         value
     }
-    fn oxc_assign_selected(&mut self, target: &AssignmentTarget<'_>, default: Option<&Expression<'_>>, value: InstructionsList) -> InstructionsList {
+    fn oxc_assign_selected(&mut self, target: &AssignmentTarget<'_>, default: Option<Default<'_, '_>>, value: InstructionsList) -> InstructionsList {
         if let Some(place) = assignment_target(target) { self.oxc_assign_leaf(place, default, value) }
         else {
-            let value = self.oxc_assign_default(value, default, None);
+            let value = self.oxc_assign_default(value, default);
             self.oxc_assignment_pattern(target, value)
         }
     }
-    fn oxc_assign_leaf(&mut self, place: Target<'_, '_>, default: Option<&Expression<'_>>, value: InstructionsList) -> InstructionsList {
-        let name = match &place { Target::Identifier(name) => Some(*name), _ => None };
+    fn oxc_assign_leaf(&mut self, place: Target<'_, '_>, default: Option<Default<'_, '_>>, value: InstructionsList) -> InstructionsList {
         let selected = self.current_function().add_local("$assign_selected", WasmType::Anyref);
         let (mut code, write) = self.oxc_assignment_reference(place, &selected);
-        code.extend(self.oxc_assign_default(value, default, name));
+        code.extend(self.oxc_assign_default(value, default));
         code.push(W::local_set(&selected)); code.extend(write);
         code.extend([W::ref_null_any(), W::local_set(selected)]);
         code
@@ -100,7 +105,7 @@ impl WasmTranslator {
                         else { selected.push(W::call("$get_property_or_array_value")); }
                     }
                     match property {
-                        AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(p) => code.extend(self.oxc_assign_leaf(Target::Identifier(p.binding.name.as_str()), p.init.as_ref(), selected)),
+                        AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(p) => code.extend(self.oxc_assign_leaf(Target::Identifier(p.binding.name.as_str()), p.init.as_ref().map(|init| (init, Some(p.binding.name.as_str()))), selected)),
                         AssignmentTargetProperty::AssignmentTargetPropertyProperty(p) => { let (target, default) = maybe(&p.binding); code.extend(self.oxc_assign_selected(target, default, selected)); }
                     }
                 }
@@ -129,18 +134,17 @@ impl WasmTranslator {
                     W::local_get(&iterator), W::call("$get_iterator_next_method"), W::local_set(&next), W::i32_const(0), W::local_set(&done)];
                 for element in &p.elements {
                     if element.is_none() { self.ensure_pattern_elision_step(); }
-                    let (resolve, write, default, name) = if let Some(element) = element {
+                    let (resolve, write, default) = if let Some(element) = element {
                         let (target, default) = maybe(element);
                         if let Some(place) = assignment_target(target) {
-                            let name = match &place { Target::Identifier(name) => Some(*name), _ => None };
                             let (resolve, write) = self.oxc_assignment_reference(place, &selected);
-                            (resolve, Some(write), default, name)
-                        } else { (vec![], None, default, None) }
-                    } else { (vec![], None, None, None) };
+                            (resolve, Some(write), default)
+                        } else { (vec![], None, default) }
+                    } else { (vec![], None, None) };
                     bindings.extend(resolve);
                     bindings.extend(Self::pattern_iterator_step(&iterator, &next, &done, &step, &selected, element.is_some()));
                     if let Some(element) = element {
-                        let value = self.oxc_assign_default(vec![W::local_get(&selected)], default, name);
+                        let value = self.oxc_assign_default(vec![W::local_get(&selected)], default);
                         if let Some(write) = write { bindings.extend(value); bindings.push(W::local_set(&selected)); bindings.extend(write); }
                         else { bindings.extend(self.oxc_assignment_pattern(maybe(element).0, value)); }
                     }
