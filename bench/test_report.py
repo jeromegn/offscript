@@ -57,6 +57,36 @@ class ReportTests(unittest.TestCase):
         self.assertIn('17 shared', tables['zoo'])
         self.assertIn('39 shared', tables['fixed'])
 
+    def test_hero_results_match_recorded_samples(self):
+        # The first screen repeats four results. Keep them equal to the charts.
+        site = (Path(__file__).resolve().parents[1] / 'site/index.html').read_text()
+        band = site.split('class="facts"', 1)[1].split('</ul>', 1)[0]
+        links = re.findall(r'class="fact" href="#([^"]+)"', band)
+        self.assertEqual(links, ['ecosystem', 'sandbox-memory', 'http-ssr', 'executable-size'])
+        for target in links:
+            self.assertEqual(site.count(f' id="{target}"'), 1, target)
+        text = ' '.join(re.sub(r'<[^>]+>', ' ', band).replace('&nbsp;', ' ').split())
+        tables = {name: summary(report.SUITES[name]) for name in ('ssr', 'tenants', 'wasm', 'sizes')}
+
+        passed, missed = (int(re.search(rf'\.meter \.{name}\{{flex:(\d+)', site)[1]) for name in ('ok', 'no'))
+        self.assertIn(f'{passed / (passed + missed):.2%} {passed:,} of {passed + missed:,} test variants', text)
+
+        rss = {engine: (round(float(total)), per) for engine, total, per in re.findall(
+            r'Event processing (\w+): RSS [\d.]+ → ([\d.]+) MiB.*? ([\d.]+) MiB per additional', tables['tenants'])}
+        self.assertIn(f'+{rss["offscript"][1]} MiB {rss["offscript"][0]} MiB for 100 isolated stores', text)
+        self.assertIn(f'{rss["bun"][0]} MiB in Bun, {rss["node"][0]} MiB in Node.js', text)
+
+        rate = {arm: int(value) for arm, value in re.findall(r'SSR (\w+): (\d+) req/s', tables['ssr'])}
+        first = re.search(r'SSR tiered:.*?First response: ([\d.]+) ms', tables['ssr'], re.S)[1]
+        self.assertIn(f'{rate["tiered"]:,} req/s Within 2% of Node.js', text)
+        self.assertLessEqual(1 - rate['tiered'] / rate['node'], 0.02)
+        self.assertIn(f'First response {first} ms from a cold start', text)
+        javy = re.search(r'compiled: ([\d.]+)×', tables['wasm'])[1]
+        self.assertIn(f'Precompiled, {javy}× Javy', text)
+
+        hello = re.search(r'Executable hello: ([\d.]+) MiB', tables['sizes'])[1]
+        self.assertIn(f'{hello} MiB One static binary for a TypeScript greeting', text)
+
     def test_executable_size_labels(self):
         sizes = json.loads(report.SUITES['sizes'].read_text())['executable_bytes']
         site = (Path(__file__).resolve().parents[1] / 'site/index.html').read_text()

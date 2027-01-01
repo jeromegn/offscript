@@ -270,6 +270,16 @@ async function test(browser) {
   await page.selectOption('#pg-sample', '0');
   assert.equal(await editor.inputValue(), draft);
   await editor.fill(original);
+  // A laptop's first screen shows the four results, each linked to its chart.
+  assert.equal(await page.locator('#overview .fact').count(), 4);
+  for (const link of await page.locator('#overview .fact').all()) {
+    assert.equal(await page.locator(await link.getAttribute('href')).count(), 1);
+  }
+  for (const [width, height] of [[1280, 800], [1440, 900]]) {
+    await page.setViewportSize({ width, height });
+    const end = await page.locator('#overview .facts').evaluate(el => el.getBoundingClientRect().bottom + scrollY);
+    assert.ok(end <= height, `results end at ${end}px on a ${width}×${height} screen`);
+  }
   for (const width of [320, 390, 780, 820, 1041, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     await checkHeaderActions();

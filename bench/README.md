@@ -12,8 +12,9 @@ python3 bench/report.py
 [The report](report.py) computes medians and speed ratios from the samples.
 Pass it a runner’s JSON or JSONL file to summarize a new run. Keep new
 results under `target/` so the reference data stays intact.
-Run `python3 bench/test_report.py` to compare the chart values with the
-recorded samples and check how the report handles invalid results.
+Run `python3 bench/test_report.py` to compare the chart values and the
+results at the top of the homepage with the recorded samples. It also
+checks how the report handles invalid results.
 
 ## Run a benchmark
 
