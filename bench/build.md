@@ -46,14 +46,15 @@ export CFLAGS_x86_64_unknown_linux_musl="-isystem$headers"
 For the [standalone measurements](results/add7e35ac/README.md#standalone-handlers), build the
 compiler-free runtimes separately and place them next to the CLI. Use
 GNU binutils to compress debug data while keeping the symbol tables.
-For revisions before Node.js support in `crates/runner`, omit `node` from
-the loop. Skip this step for older revisions without `crates/runner`.
+Omit `http-crypto` or `node` from the loop for revisions whose
+`crates/runner/Cargo.toml` lacks that feature. Skip this step for older
+revisions without `crates/runner`.
 
 ```bash
 unset OFFSCRIPT_BUILD_REVISION
 scripts/agent-cargo.sh fetch --locked --manifest-path crates/runner/Cargo.toml
 export OFFSCRIPT_COMPACT_RUNNER_DIR="$PWD/target/$target/test262"
-for kind in script http node; do
+for kind in script http http-crypto node; do
   features=()
   if [[ $kind != script ]]; then features=(--features "$kind"); fi
   scripts/agent-cargo.sh build --target "$target" --manifest-path crates/runner/Cargo.toml "${features[@]}"

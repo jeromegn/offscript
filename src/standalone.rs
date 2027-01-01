@@ -539,10 +539,14 @@ fn download_runner(triple: &str, directory: &Path) -> Result<PathBuf> {
     result
 }
 
-// Publish the CLI last. Older archives only contain the CLI, and a stale
-// runtime file cannot match a different build's pinned fingerprint.
+/// Runtime files that a release archive may ship beside its CLI.
+const RUNNER_FILES: [&str; 4] =
+    ["offscript-runner-script", "offscript-runner-http", "offscript-runner-http-crypto", "offscript-runner-node"];
+
+// Publish the CLI last. Older archives lack some or all runtime files, and a
+// stale one cannot match a different build's pinned fingerprint.
 fn install_runner_files(source: &Path, directory: &Path) -> Result<PathBuf> {
-    for file in ["offscript-runner-script", "offscript-runner-http", "offscript-runner-node"] {
+    for file in RUNNER_FILES {
         let path = source.join(file);
         if path.is_file() {
             std::fs::rename(&path, directory.join(file))?;
@@ -1739,11 +1743,11 @@ mod tests {
         let dir = Scratch::new("target-cache");
         let source = dir.0.join("unpacked");
         std::fs::create_dir(&source).unwrap();
-        for file in ["offscript", "offscript-runner-script", "offscript-runner-http", "offscript-runner-node"] {
+        for file in RUNNER_FILES.into_iter().chain(["offscript"]) {
             std::fs::write(source.join(file), file).unwrap();
         }
         let cli = install_runner_files(&source, &dir.0).unwrap();
-        for file in ["offscript", "offscript-runner-script", "offscript-runner-http", "offscript-runner-node"] {
+        for file in RUNNER_FILES.into_iter().chain(["offscript"]) {
             assert_eq!(std::fs::read_to_string(dir.0.join(file)).unwrap(), file);
         }
         // An older archive has no companion files.

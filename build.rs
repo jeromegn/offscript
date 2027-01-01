@@ -95,8 +95,8 @@ fn compact_runners() {
     let Some(dir) = env::var_os("OFFSCRIPT_COMPACT_RUNNER_DIR") else { return };
     // One tagged constant lets a cross-compiler read the same pins from a
     // trusted target CLI without executing it or trusting a sidecar manifest.
-    let mut pins = format!("OFFSCRIPT_HOSTS_V2/{}/{}/", env!("CARGO_PKG_VERSION"), env::var("TARGET").unwrap());
-    for kind in ["script", "http", "node"] {
+    let mut pins = format!("OFFSCRIPT_HOSTS_V3/{}/{}/", env!("CARGO_PKG_VERSION"), env::var("TARGET").unwrap());
+    for kind in ["script", "http", "http-crypto", "node"] {
         let path = PathBuf::from(&dir).join(format!("offscript-runner-{kind}"));
         println!("cargo:rerun-if-changed={}", path.display());
         let mut file = std::fs::File::open(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));

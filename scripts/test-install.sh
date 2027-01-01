@@ -61,7 +61,7 @@ fixture() { # target tag version [--version exit status] [reported target] [runn
     # shellcheck disable=SC2016
     printf '%s\n' '#!/bin/sh' '[ "$1" = --version ] || exit 1' \
         "echo 'offscript $2 (revision test; ${4:-$fixture_target}; fixture)'" "exit ${3:-0}" > "$name/offscript"
-    kinds=${5-'script http node'}
+    kinds=${5-'script http http-crypto node'}
     set -- "$name/offscript"
     for kind in $kinds; do
         echo "$name-$kind" > "$name/offscript-runner-$kind"
@@ -75,9 +75,13 @@ fixture() { # target tag version [--version exit status] [reported target] [runn
     fi
 }
 
-check_runners() { # install dir
-    for kind in script http node; do
+check_runners() { # install dir [runner kinds]
+    for kind in script http http-crypto node; do
         runner="offscript-runner-$kind"
+        case " ${2-script http http-crypto node} " in
+            *" $kind "*) ;;
+            *) [ ! -e "$1/$runner" ] || fail "unexpected $runner"; continue ;;
+        esac
         cmp "$name/$runner" "$1/$runner" || fail "incorrect $runner"
         [ ! -x "$1/$runner" ] || fail "$runner should be installed as data"
     done
@@ -89,7 +93,7 @@ reject() {
     if sh "$installer" "$@" > "$log" 2>&1; then fail "expected failure: $reason"; fi
     check_log "$reason"
     cmp "$dest" original || fail "overwrote the previous installation"
-    for kind in script http node; do
+    for kind in script http http-crypto node; do
         cmp "$dest-runner-$kind" "original-$kind" || fail "overwrote the $kind runner"
     done
     [ -z "$(find "$TMPDIR" "$HOME" -name '.offscript.*' -print)" ] || fail "left a staged executable"
@@ -103,7 +107,7 @@ check_log 'export PATH='
 check_runners "$HOME/.local/bin"
 rm "$dest-runner-script"
 echo broken > "$dest-runner-http"
-rm "$dest-runner-node"
+rm "$dest-runner-http-crypto" "$dest-runner-node"
 PATH="$HOME/.local/bin:$PATH" use_api=1 sh "$installer" > "$log" 2>&1 || fail "API fallback"
 check_log 'already installed'
 check_runners "$HOME/.local/bin"
@@ -118,9 +122,9 @@ OFFSCRIPT_VERSION=2.0.0-rc.1 sh -c "$(cat "$installer")" offscript-install > "$l
 [ "$("$dest" --version)" = "offscript 2.0.0-rc.1 (revision test; $target; fixture)" ]
 check_runners "$HOME/.local/bin"
 cp "$dest" original
-cp "$dest-runner-script" original-script
-cp "$dest-runner-http" original-http
-cp "$dest-runner-node" original-node
+for kind in script http http-crypto node; do
+    cp "$dest-runner-$kind" "original-$kind"
+done
 
 # Linux ARM64 uses a static package too. Apple Silicon keeps its own target.
 fixture aarch64-unknown-linux-musl v1.2.3 1.2.3
@@ -143,23 +147,25 @@ check_runners "$custom"
 ( export arch=riscv64; reject 'unsupported platform' )
 ( export arch=arm64; reject 'aarch64-unknown-linux-musl' --from "$archive" )
 ( export system=Darwin arch=arm64; reject 'aarch64-apple-darwin' --from "$archive" )
-# Older archives shipped two runtime files.
+# v0.1.0 shipped two runtime files and v0.1.1 three.
 fixture "$target" dev-pair 0.1.0 0 '' 'script http'
 OFFSCRIPT_INSTALL_DIR="$root/pair" sh "$installer" --from "$archive" > "$log" 2>&1 || fail "two runtimes"
-[ -s "$root/pair/offscript-runner-script" ] && [ -s "$root/pair/offscript-runner-http" ]
-[ ! -e "$root/pair/offscript-runner-node" ]
+check_runners "$root/pair" 'script http'
+fixture "$target" dev-three 0.1.1 0 '' 'script http node'
+OFFSCRIPT_INSTALL_DIR="$root/three" sh "$installer" --from "$archive" > "$log" 2>&1 || fail "three runtimes"
+check_runners "$root/three" 'script http node'
 # A locally selected older GNU archive is allowed for the same CPU only.
 fixture x86_64-unknown-linux-gnu dev-legacy 0.1.0 0 '' ''
 OFFSCRIPT_INSTALL_DIR="$root/legacy" sh "$installer" --from "$archive" > "$log" 2>&1 || fail "legacy GNU"
 check_log 'x86_64-unknown-linux-gnu'
-[ ! -e "$root/legacy/offscript-runner-script" ] && [ ! -e "$root/legacy/offscript-runner-http" ]
+check_runners "$root/legacy" ''
 ( export arch=arm64; reject 'aarch64-unknown-linux-gnu' --from "$archive" )
 fixture x86_64-unknown-linux-gnu dev-legacy 0.1.0 1
 reject 'Use the static x86_64-unknown-linux-musl archive' --from "$archive"
 [ ! -s requests ] || fail "unexpected download"
 
 # Every failure must leave the previous binary and its version intact.
-for incomplete in script 'script node' 'http node'; do
+for incomplete in script 'script node' 'http node' 'script http http-crypto' 'script http-crypto node' 'http http-crypto node'; do
     fixture "$target" v1.0.0 1.0.0 0 '' "$incomplete"
     reject 'incomplete runtime files' --from "$archive"
 done

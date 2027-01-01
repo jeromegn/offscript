@@ -19,6 +19,11 @@ A tool that reads `process.argv` or uses `node:fs` can ship with
 Node.js support and leave the compiler behind. Dynamic WebAssembly, imported
 Wasm libraries and code whose requirements are unclear keep the compiler.
 
+A server that may reach `crypto` gets an HTTP runtime with
+[Web Crypto](web-platform.md), which is about 5 MiB larger. The compiler
+decides this conservatively. For example, any use of `this` in the server or
+its dependencies counts.
+
 HTTP executables start with a 2 MiB heap per worker by default. Set the
 initial size at compile time so the native code matches the server settings.
 
@@ -27,8 +32,8 @@ offscript compile --runtime http --gc-heap-mib 8 server.ts -o ./server
 ./server
 ```
 
-Keep `offscript-runner-script`, `offscript-runner-http` and
-`offscript-runner-node` beside the CLI
+Keep `offscript-runner-script`, `offscript-runner-http`,
+`offscript-runner-http-crypto` and `offscript-runner-node` beside the CLI
 on the build machine. Offscript checks each runtime against the SHA-256
 digest embedded in the target CLI. Missing or mismatched files can increase
 the executable size. The destination needs only the resulting executable.

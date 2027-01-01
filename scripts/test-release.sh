@@ -26,7 +26,8 @@ export PATH="$OFFSCRIPT_INSTALL_DIR:$PATH" OFFSCRIPT_OFFLINE=1
 unset OFFSCRIPT_PRECOMPILED_DIR OFFSCRIPT_TEST262_CACHE_DIR
 sh "$(dirname "$archive")/install.sh" --from "$archive"
 bin="$OFFSCRIPT_INSTALL_DIR/offscript"
-for runner in "${bin}-runner-script" "${bin}-runner-http" "${bin}-runner-node"; do
+for kind in script http http-crypto node; do
+    runner="${bin}-runner-$kind"
     [[ -s $runner && ! -x $runner ]] || { echo "Missing runner data: $runner" >&2; exit 1; }
 done
 version=$("$bin" --version)
@@ -56,9 +57,9 @@ if [[ $(uname -s) == Linux ]]; then
         exit 1
     }
     check_static_linux "$bin"
-    check_static_linux "${bin}-runner-script"
-    check_static_linux "${bin}-runner-http"
-    check_static_linux "${bin}-runner-node"
+    for kind in script http http-crypto node; do
+        check_static_linux "${bin}-runner-$kind"
+    done
     case $(uname -m) in
         x86_64) alias_target=linux-x64 ;;
         aarch64) alias_target=linux-arm64 ;;
@@ -73,6 +74,7 @@ fi
 # are small enough that each should fit below the next runtime's size.
 cli_bytes=$(wc -c < "$bin")
 http_bytes=$(wc -c < "${bin}-runner-http")
+crypto_bytes=$(wc -c < "${bin}-runner-http-crypto")
 node_bytes=$(wc -c < "${bin}-runner-node")
 compile_app() {
     local expected=$1 output=$2 bytes
@@ -81,7 +83,8 @@ compile_app() {
     bytes=$(wc -c < "$output")
     case "$expected" in
         script) (( bytes < http_bytes )) ;;
-        http) (( bytes >= http_bytes && bytes < cli_bytes )) ;;
+        http) (( bytes >= http_bytes && bytes < crypto_bytes )) ;;
+        http-crypto) (( bytes >= crypto_bytes && bytes < cli_bytes )) ;;
         node) (( bytes >= node_bytes && bytes < cli_bytes )) ;;
         compiler) (( bytes >= cli_bytes )) ;;
         *) return 1 ;;
@@ -286,6 +289,20 @@ compile_app node ./client --node client.mjs
 printf 'const r = await fetch("%s/"); console.log(r.status, await r.text());\n' "$url" > fetch-only.mjs
 compile_app node ./fetch-only --node fetch-only.mjs
 [[ $(./fetch-only) == '200 3' ]]
+kill "$server_pid"
+wait "$server_pid"
+server_pid=
+
+# A server that reaches `crypto` gets the runtime that hosts it.
+cat > digest.mjs <<'JS'
+export default { async fetch() {
+    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('abc')));
+    return new Response(`${hash[0].toString(16)}${hash[1].toString(16)} ${crypto.randomUUID().length}`);
+} };
+JS
+compile_app http-crypto ./digest --runtime http digest.mjs
+start_server ./digest --workers 1
+[[ $(curl --noproxy '*' -fsS --max-time 5 "$url/") == 'ba78 36' ]]
 kill "$server_pid"
 wait "$server_pid"
 server_pid=

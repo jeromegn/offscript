@@ -20,6 +20,7 @@ pub(super) fn candidate(options: &Options) -> bool {
 enum Companion {
     Script,
     Http,
+    HttpCrypto,
     Node,
 }
 
@@ -46,23 +47,34 @@ pub(super) fn load(
         record = target_pins(std::fs::File::open(cli).ok()?, target.triple())?;
         &record
     };
-    let mut pins = pins.split_terminator(';');
-    let script = pins.next()?;
-    let http = pins.next()?;
-    let load_http = || read_verified(&cli.with_file_name("offscript-runner-http"), http);
+    let read = |host| {
+        let (file, pin) = pinned(pins, host)?;
+        read_verified(&cli.with_file_name(file), pin)
+    };
+    let node_compat = host == Companion::Node;
     let bytes = match host {
         // The HTTP runner also implements the script entry point.
-        Companion::Script => {
-            read_verified(&cli.with_file_name("offscript-runner-script"), script).or_else(load_http)
-        }
-        Companion::Http => load_http(),
-        Companion::Node => {
-            read_verified(&cli.with_file_name("offscript-runner-node"), pins.next()?)
-        }
+        Companion::Script => read(Companion::Script).or_else(|| read(Companion::Http)),
+        host => read(host),
     }?;
-    Some(NativeRunner {
-        bytes,
-        node_compat: host == Companion::Node,
+    Some(NativeRunner { bytes, node_compat })
+}
+
+/// A runner's file name and pin. The oldest CLIs have no Node.js runner, and
+/// later ones none for HTTP with Web Crypto. The full CLI replaces either.
+fn pinned(pins: &str, host: Companion) -> Option<(&'static str, &str)> {
+    let pins: Vec<_> = pins.split_terminator(';').collect();
+    let (script, http, http_crypto, node) = match pins[..] {
+        [script, http] => (script, http, None, None),
+        [script, http, node] => (script, http, None, Some(node)),
+        [script, http, http_crypto, node] => (script, http, Some(http_crypto), Some(node)),
+        _ => return None,
+    };
+    Some(match host {
+        Companion::Script => ("offscript-runner-script", script),
+        Companion::Http => ("offscript-runner-http", http),
+        Companion::HttpCrypto => ("offscript-runner-http-crypto", http_crypto?),
+        Companion::Node => ("offscript-runner-node", node?),
     })
 }
 
@@ -72,7 +84,7 @@ fn target_pins(mut file: impl Read, triple: &str) -> Option<String> {
     let finder = memchr::memmem::Finder::new(PREFIX);
     // Each pin is a decimal file length, a colon, 64 hex digits and a ';'.
     // Preserve one record across reads, including a split tag.
-    let max_pins = 3 * (20 + 1 + 64 + 1);
+    let max_pins = 4 * (20 + 1 + 64 + 1);
     let overlap = PREFIX.len() + 1 + target.len() + max_pins;
     let mut buf = vec![0; 128 * 1024];
     let mut kept = 0;
@@ -82,8 +94,9 @@ fn target_pins(mut file: impl Read, triple: &str) -> Option<String> {
         for at in finder.find_iter(&buf[..end]) {
             let record = &buf[at + PREFIX.len()..end];
             let count = match record.first() {
-                Some(b'1') => 2, // Older external runners have only script and HTTP.
-                Some(b'2') => 3,
+                Some(b'1') => 2, // script, HTTP
+                Some(b'2') => 3, // script, HTTP, Node.js
+                Some(b'3') => 4, // script, HTTP, HTTP with Web Crypto, Node.js
                 _ => continue,
             };
             let Some(data) = record[1..].strip_prefix(target.as_bytes()) else {
@@ -130,6 +143,7 @@ fn select(runtime: Runtime, node_compat: bool, wasm: &[u8]) -> Option<Companion>
         return None;
     }
     let mut http = false;
+    let mut crypto = false;
     let mut needs_node = false;
     let mut run = false;
     let mut intl = false;
@@ -154,9 +168,9 @@ fn select(runtime: Runtime, node_compat: bool, wasm: &[u8]) -> Option<Companion>
                     let export = export.ok()?;
                     match export.name {
                         "offscript.crypto.host" if node_compat => needs_node = true,
-                        // Any app that might reach `crypto` links it, so the
-                        // HTTP companion supplies the same host as the CLI.
-                        "offscript.crypto.host" if runtime == Runtime::Http => {}
+                        // Any app that might reach `crypto` links it. The
+                        // runner installs its host for HTTP programs only.
+                        "offscript.crypto.host" if runtime == Runtime::Http => crypto = true,
                         "offscript.crypto.host" | "fs-engine:table" => return None,
                         "wasi:cli/run@0.2.1#run" => {
                             run = export.kind == wasmparser::ExternalKind::Func
@@ -186,6 +200,8 @@ fn select(runtime: Runtime, node_compat: bool, wasm: &[u8]) -> Option<Companion>
                 // require its larger host when a Node capability survived.
                 return Some(if needs_node {
                     Companion::Node
+                } else if crypto {
+                    Companion::HttpCrypto
                 } else if http || intl {
                     Companion::Http
                 } else {
@@ -331,7 +347,11 @@ mod tests {
         let crypto = guest(
             r#"(func (export "offscript.http.dispatch")) (func (export "offscript.crypto.host"))"#,
         );
-        assert_eq!(select(Runtime::Http, false, &crypto), Some(Companion::Http));
+        assert_eq!(
+            select(Runtime::Http, false, &crypto),
+            Some(Companion::HttpCrypto)
+        );
+        assert_eq!(select(Runtime::Http, true, &crypto), None);
         assert_eq!(select(Runtime::Script, false, &http), None);
         let intl = guest(r#"(import "offscript:intl" "data_read" (func))"#);
         let extended = cfg!(any(
@@ -341,6 +361,14 @@ mod tests {
         assert_eq!(
             select(Runtime::Script, false, &intl),
             (!extended).then_some(Companion::Http)
+        );
+        // Locale data does not replace the Web Crypto host, or the reverse.
+        let both = guest(
+            r#"(import "offscript:intl" "data_read" (func)) (func (export "offscript.http.dispatch")) (func (export "offscript.crypto.host"))"#,
+        );
+        assert_eq!(
+            select(Runtime::Http, false, &both),
+            (!extended).then_some(Companion::HttpCrypto)
         );
         for items in [
             r#"(import "offscript:node" "text" (func))"#,
@@ -391,7 +419,11 @@ mod tests {
 
     #[test]
     fn target_runtime_pins_are_bound_to_version_and_platform() {
-        for (version, pins) in [(1, "12:a;34:b;"), (2, "12:a;34:b;56:c;")] {
+        for (version, pins) in [
+            (1, "12:a;34:b;"),
+            (2, "12:a;34:b;56:c;"),
+            (3, "12:a;34:b;56:c;78:d;"),
+        ] {
             let tag = format!(
                 "OFFSCRIPT_HOSTS_V{version}/{}/test-target/",
                 env!("CARGO_PKG_VERSION")
@@ -406,6 +438,40 @@ mod tests {
                 assert!(target_pins(&cli[..], "other-target").is_none());
             }
         }
+        // The longest record still fits in the search window.
+        let pin = format!("{}:{};", u64::MAX, "f".repeat(64));
+        let pins = pin.repeat(4);
+        let cli = format!(
+            "OFFSCRIPT_HOSTS_V3/{}/test-target/{pins}{pin}",
+            env!("CARGO_PKG_VERSION")
+        );
+        assert_eq!(target_pins(cli.as_bytes(), "test-target"), Some(pins));
+        let unknown = cli.replace("HOSTS_V3", "HOSTS_V4");
+        assert!(target_pins(unknown.as_bytes(), "test-target").is_none());
+    }
+
+    #[test]
+    fn older_clis_lack_some_runners() {
+        use Companion::*;
+        let pin = |pins, host| {
+            pinned(pins, host).map(|(file, pin)| (file.strip_prefix("offscript-runner-").unwrap(), pin))
+        };
+        for pins in ["1:a;2:b;", "1:a;2:b;3:c;", "1:a;2:b;3:c;4:d;"] {
+            assert_eq!(pin(pins, Script), Some(("script", "1:a")));
+            assert_eq!(pin(pins, Http), Some(("http", "2:b")));
+        }
+        assert_eq!(pin("1:a;2:b;", Node), None);
+        assert_eq!(pin("1:a;2:b;", HttpCrypto), None);
+        // The third pin was Node.js before HTTP with Web Crypto had its own.
+        assert_eq!(pin("1:a;2:b;3:c;", Node), Some(("node", "3:c")));
+        assert_eq!(pin("1:a;2:b;3:c;", HttpCrypto), None);
+        assert_eq!(
+            pin("1:a;2:b;3:c;4:d;", HttpCrypto),
+            Some(("http-crypto", "3:c"))
+        );
+        assert_eq!(pin("1:a;2:b;3:c;4:d;", Node), Some(("node", "4:d")));
+        assert_eq!(pin("1:a;", Script), None);
+        assert_eq!(pin("1:a;2:b;3:c;4:d;5:e;", Script), None);
     }
 
     #[test]
